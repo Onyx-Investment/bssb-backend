@@ -1,0 +1,275 @@
+<?php
+
+namespace App\Http\Controllers\Api\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Course;
+use App\Models\DocumentType;
+use App\Models\Institution;
+use App\Models\LgaSignatory;
+use App\Models\ScholarshipProgramme;
+use App\Models\StaffScope;
+use App\Models\User;
+use App\Models\VerificationCentre;
+use App\Services\EligibilityService;
+use App\Support\Audit;
+use App\Support\Normalizer;
+use App\Support\Settings;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\ValidationException;
+use Spatie\Permission\Models\Role;
+
+/** Configuration screens: signatories, centres, document types, institutions, programmes, staff. */
+class SettingsController extends Controller
+{
+    // ----- LGA signatory register -----
+    public function signatories(Request $r)
+    {
+        return LgaSignatory::with('lga:id,name')->when($r->lga_id, fn ($q) => $q->where('lga_id', $r->lga_id))
+            ->orderBy('lga_id')->orderByDesc('tenure_start')->get()
+            ->map(fn ($s) => $s->toArray() + [
+                'signature_url' => $s->specimen_signature_path ? URL::temporarySignedRoute('files.signatory', now()->addMinutes(10), ['signatory' => $s->id, 'kind' => 'signature']) : null,
+                'stamp_url' => $s->stamp_path ? URL::temporarySignedRoute('files.signatory', now()->addMinutes(10), ['signatory' => $s->id, 'kind' => 'stamp']) : null,
+            ]);
+    }
+
+    public function saveSignatory(Request $r, ?LgaSignatory $signatory = null)
+    {
+        $data = $r->validate([
+            'lga_id' => 'required|exists:lgas,id',
+            'name' => 'required|string|max:120',
+            'title' => 'nullable|string|max:80',
+            'tenure_start' => 'required|date',
+            'tenure_end' => 'nullable|date|after:tenure_start',
+            'signature' => 'nullable|image|max:1024',
+            'stamp' => 'nullable|image|max:1024',
+        ]);
+        $signatory ??= new LgaSignatory;
+        $signatory->fill(collect($data)->except(['signature', 'stamp'])->all());
+        $signatory->title ??= 'Executive Chairman';
+        if ($r->hasFile('signature')) {
+            $signatory->specimen_signature_path = $r->file('signature')->store('signatories', 'local');
+        }
+        if ($r->hasFile('stamp')) {
+            $signatory->stamp_path = $r->file('stamp')->store('signatories', 'local');
+        }
+        $signatory->save();
+        Audit::log('settings.signatory_saved', $signatory);
+
+        return $signatory;
+    }
+
+    // ----- Verification centres -----
+    public function centres()
+    {
+        return VerificationCentre::with('lga:id,name')->orderBy('name')->get();
+    }
+
+    public function saveCentre(Request $r, ?VerificationCentre $centre = null)
+    {
+        $data = $r->validate([
+            'name' => 'required|string|max:150',
+            'lga_id' => 'nullable|exists:lgas,id',
+            'address' => 'nullable|string|max:300',
+            'daily_capacity' => 'required|integer|min:2|max:2000',
+            'active' => 'boolean',
+        ]);
+        $centre = $centre ? tap($centre)->update($data) : VerificationCentre::create($data);
+        Audit::log('settings.centre_saved', $centre);
+
+        return $centre;
+    }
+
+    // ----- Document types -----
+    public function documentTypes()
+    {
+        return DocumentType::orderBy('sort_order')->get();
+    }
+
+    public function saveDocumentType(Request $r, ?DocumentType $type = null)
+    {
+        $data = $r->validate([
+            'code' => ['required', 'string', 'max:40', 'regex:/^[A-Z0-9_]+$/', Rule::unique('document_types', 'code')->ignore($type?->id)],
+            'name' => 'required|string|max:150',
+            'description' => 'nullable|string|max:500',
+            'required' => 'boolean',
+            'active' => 'boolean',
+            'sort_order' => 'integer',
+            'verified_by_check' => 'nullable|in:'.implode(',', array_keys(config('bsguss.checks'))),
+            'condition' => 'nullable|array',
+            'metadata_schema' => 'nullable|array',
+            'metadata_schema.*.key' => 'required|string|max:40',
+            'metadata_schema.*.label' => 'required|string|max:80',
+            'metadata_schema.*.type' => 'required|in:text,date,number,lga',
+            'metadata_schema.*.required' => 'boolean',
+        ]);
+        $type = $type ? tap($type)->update($data) : DocumentType::create($data);
+        Audit::log('settings.document_type_saved', $type);
+
+        return $type;
+    }
+
+    // ----- Institutions and courses -----
+    public function institutions(Request $r)
+    {
+        return Institution::withCount('courses')
+            ->when($r->q, fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$r->q}%")->orWhere('acronym', 'like', "%{$r->q}%")->orWhere('state', 'like', "%{$r->q}%")))
+            ->when($r->category, fn ($q) => $q->where('category', $r->category))
+            ->when($r->type, fn ($q) => $q->where('type', $r->type))
+            ->orderBy('name')->paginate(50);
+    }
+
+    /** Which kinds of institution the scheme covers, with how many of each are on the list. */
+    public function institutionCategories()
+    {
+        $on = Settings::enabledCategories();
+        $counts = Institution::where('approved', true)->selectRaw('category, count(*) c')->groupBy('category')->pluck('c', 'category');
+
+        return collect(Settings::CATEGORIES)->map(fn ($label, $key) => [
+            'key' => $key, 'label' => $label, 'enabled' => in_array($key, $on, true), 'count' => (int) ($counts[$key] ?? 0),
+        ])->values();
+    }
+
+    public function saveInstitutionCategories(Request $r)
+    {
+        $data = $r->validate(['categories' => 'required|array', 'categories.*' => 'boolean']);
+        $value = array_intersect_key($data['categories'], Settings::CATEGORIES) + array_fill_keys(Settings::enabledCategories(), true);
+        if (! array_filter($value)) {
+            throw ValidationException::withMessages(['categories' => 'At least one kind of institution must stay on.']);
+        }
+        Settings::put('institution_categories', $value);
+        Audit::log('settings.institution_categories', null, $value);
+
+        return $this->institutionCategories();
+    }
+
+    public function saveInstitution(Request $r, ?Institution $institution = null)
+    {
+        $data = $r->validate([
+            'name' => ['required', 'string', 'max:200', Rule::unique('institutions', 'name')->ignore($institution?->id)],
+            'acronym' => 'nullable|string|max:20',
+            'type' => 'required|in:federal,state,private',
+            'category' => 'required|in:university,polytechnic,college_of_education',
+            'state' => 'nullable|string|max:60',
+            'approved' => 'boolean',
+        ]);
+        $institution = $institution ? tap($institution)->update($data) : Institution::create($data);
+        Audit::log('settings.institution_saved', $institution);
+
+        return $institution;
+    }
+
+    public function courses(Institution $institution)
+    {
+        return $institution->courses()->orderBy('name')->get();
+    }
+
+    public function saveCourse(Request $r, Institution $institution, ?Course $course = null)
+    {
+        $data = $r->validate([
+            'name' => 'required|string|max:200',
+            'faculty' => 'nullable|string|max:150',
+            'department' => 'nullable|string|max:150',
+            'duration_years' => 'required|integer|min:1|max:7',
+            'approved' => 'boolean',
+        ]);
+        $data['institution_id'] = $institution->id;
+        $course = $course ? tap($course)->update($data) : Course::create($data);
+
+        return $course;
+    }
+
+    // ----- Programme -----
+    public function programmes()
+    {
+        return ScholarshipProgramme::latest('year')->get()->map(fn ($p) => $p->toArray() + ['effective_rules' => array_merge(EligibilityService::defaultRules(), $p->eligibility_rules ?? [])]);
+    }
+
+    public function saveProgramme(Request $r, ?ScholarshipProgramme $programme = null)
+    {
+        $data = $r->validate([
+            'name' => 'required|string|max:200',
+            'code' => ['required', 'string', 'max:30', Rule::unique('scholarship_programmes', 'code')->ignore($programme?->id)],
+            'year' => 'required|integer|min:2024|max:2100',
+            'session' => 'required|string|max:20',
+            'opens_at' => 'nullable|date',
+            'closes_at' => 'nullable|date|after:opens_at',
+            'is_active' => 'boolean',
+            'eligibility_rules' => 'nullable|array',
+        ]);
+        $programme = DB::transaction(function () use ($data, $programme) {
+            if ($data['is_active'] ?? false) {
+                ScholarshipProgramme::where('id', '!=', $programme?->id)->update(['is_active' => false]);
+            }
+
+            return $programme ? tap($programme)->update($data) : ScholarshipProgramme::create($data);
+        });
+        Audit::log('settings.programme_saved', $programme);
+
+        return $programme;
+    }
+
+    // ----- Staff -----
+    public function users(Request $r)
+    {
+        return User::where('type', User::TYPE_STAFF)->with(['roles:id,name', 'scopes.lga:id,name', 'scopes.centre:id,name'])
+            ->when($r->q, fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$r->q}%")->orWhere('email', 'like', "%{$r->q}%")))
+            ->orderBy('name')->paginate(50);
+    }
+
+    public function roles()
+    {
+        return Role::orderBy('name')->pluck('name');
+    }
+
+    public function saveUser(Request $r, ?User $user = null)
+    {
+        if ($user && ! $user->isStaff()) {
+            abort(404);
+        }
+        $data = $r->validate([
+            'name' => 'required|string|max:120',
+            'email' => ['required', 'email', Rule::unique('users', 'email')->ignore($user?->id)],
+            'phone' => 'required|string',
+            'password' => [$user ? 'nullable' : 'required', Password::min(10)->letters()->numbers()],
+            'roles' => 'required|array|min:1',
+            'roles.*' => 'exists:roles,name',
+            'lga_ids' => 'array',
+            'lga_ids.*' => 'exists:lgas,id',
+            'centre_ids' => 'array',
+            'centre_ids.*' => 'exists:verification_centres,id',
+            'is_active' => 'boolean',
+        ]);
+        $phone = Normalizer::phone($data['phone']);
+        if (! $phone || User::where('phone', $phone)->where('id', '!=', $user?->id)->exists()) {
+            throw ValidationException::withMessages(['phone' => 'Enter a valid phone number not used by another account.']);
+        }
+        $user = DB::transaction(function () use ($data, $user, $phone) {
+            $attrs = ['name' => $data['name'], 'email' => strtolower($data['email']), 'phone' => $phone, 'type' => User::TYPE_STAFF, 'is_active' => $data['is_active'] ?? true];
+            if (! empty($data['password'])) {
+                $attrs['password'] = $data['password'];
+            }
+            $user = $user ? tap($user)->update($attrs) : User::create($attrs);
+            $user->syncRoles($data['roles']);
+            $user->scopes()->delete();
+            foreach ($data['lga_ids'] ?? [] as $id) {
+                StaffScope::create(['user_id' => $user->id, 'lga_id' => $id]);
+            }
+            foreach ($data['centre_ids'] ?? [] as $id) {
+                StaffScope::create(['user_id' => $user->id, 'verification_centre_id' => $id]);
+            }
+            if (! ($data['is_active'] ?? true)) {
+                $user->tokens()->delete();
+            }
+
+            return $user;
+        });
+        Audit::log('settings.user_saved', $user, ['roles' => $data['roles']]);
+
+        return $user->load('roles:id,name', 'scopes');
+    }
+}

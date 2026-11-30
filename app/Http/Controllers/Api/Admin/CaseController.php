@@ -1,0 +1,200 @@
+<?php
+
+namespace App\Http\Controllers\Api\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Application;
+use App\Models\Document;
+use App\Models\FaceCapture;
+use App\Models\User;
+use App\Services\ApplicationService;
+use App\Services\DocumentService;
+use App\Services\DuplicateService;
+use App\Support\Audit;
+use App\Support\StudentPresenter;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Validation\Rule;
+
+/** Verification queue and the case view officers work in. */
+class CaseController extends Controller
+{
+    public function __construct(private ApplicationService $apps, private DocumentService $docs, private DuplicateService $dups) {}
+
+    public function index(Request $r)
+    {
+        $user = $r->user();
+        $q = Application::query()
+            ->with(['student:id,surname,first_name,other_names,lga_id,gender,source', 'student.lga:id,name', 'assignedOfficer:id,name', 'checks:id,application_id,type,status'])
+            ->whereHas('student', fn ($s) => $s->inLgas($user->scopedLgaIds()))
+            ->where('status', '!=', 'draft')
+            ->when($r->status, fn ($q) => $q->where('status', $r->status))
+            ->when($r->lga_id, fn ($q) => $q->whereHas('student', fn ($s) => $s->where('lga_id', $r->lga_id)))
+            ->when($r->source, fn ($q) => $q->whereHas('student', fn ($s) => $s->where('source', $r->source)))
+            ->when($r->boolean('mine'), fn ($q) => $q->where('assigned_officer_id', $user->id))
+            ->when($r->check && $r->check_status, fn ($q) => $q->whereHas('checks', fn ($c) => $c->where('type', $r->check)->where('status', $r->check_status)))
+            ->when($r->face_band, fn ($q) => $q->whereHas('student.faceCaptures', fn ($f) => $f->where('is_current', true)->where('match_band', $r->face_band)))
+            ->when($r->institution_id, fn ($q) => $q->whereHas('student.admissionRecords', fn ($a) => $a->where('institution_id', $r->institution_id)))
+            ->when($r->q, fn ($q) => $q->where(fn ($w) => $w->where('reference', 'like', "%{$r->q}%")->orWhereHas('student', fn ($s) => $s->search($r->q))))
+            ->orderBy(in_array($r->sort, ['submitted_at', 'reference', 'status', 'updated_at'], true) ? $r->sort : 'submitted_at', $r->dir === 'desc' ? 'desc' : 'asc');
+
+        $page = $q->paginate(min((int) $r->input('per_page', 25), 100));
+        $page->getCollection()->transform(fn (Application $a) => [
+            'id' => $a->id,
+            'reference' => $a->reference,
+            'status' => $a->status,
+            'full_name' => $a->student->full_name,
+            'lga' => $a->student->lga?->name,
+            'gender' => $a->student->gender,
+            'source' => $a->student->source,
+            'channel' => $a->channel,
+            'assigned_officer' => $a->assignedOfficer?->name,
+            'submitted_at' => $a->submitted_at,
+            'checks' => $a->checks->pluck('status', 'type'),
+        ]);
+
+        return $page;
+    }
+
+    public function show(Request $r, Application $application)
+    {
+        $s = $application->student;
+        $this->authorizeLga($r, $s->lga_id);
+        $application->load(['checks.officer:id,name', 'history.user:id,name', 'programme', 'assignedOfficer:id,name', 'appeals']);
+        Audit::access('application', $application->id);
+
+        $sign = fn (string $route, array $params) => URL::temporarySignedRoute($route, now()->addMinutes(10), $params);
+        $photos = StudentPresenter::photos($s);
+
+        $documents = StudentPresenter::documents($s, true);
+        foreach ($documents as &$d) {
+            if ($d['type_code'] === 'LGA_INDIGENE_LETTER') {
+                $ctx = $this->docs->indigeneLetterContext(Document::find($d['id']));
+                $d['indigene'] = ['flags' => $ctx['flags']];
+            }
+        }
+
+        $enrolment = $s->enrolment()->with(['templates:id,biometric_enrolment_id,finger,quality,scanner_model', 'exceptions', 'officer:id,name', 'centre:id,name'])->first();
+
+        return [
+            'application' => [
+                'id' => $application->id,
+                'reference' => $application->reference,
+                'status' => $application->status,
+                'submitted_at' => $application->submitted_at,
+                'channel' => $application->channel,
+                'assisted_by' => $application->assistedBy?->name,
+                'eligibility_result' => $application->eligibility_result,
+                'assigned_officer' => $application->assignedOfficer?->only(['id', 'name']),
+                'programme' => $application->programme->only(['name', 'session']),
+                'appeals' => $application->appeals,
+                'accept_blockers' => $this->apps->acceptBlockers($application),
+            ],
+            'checks' => collect(config('bsguss.checks'))->map(function ($label, $type) use ($application) {
+                $c = $application->checks->firstWhere('type', $type);
+
+                return ['type' => $type, 'label' => $label, 'status' => $c->status ?? 'pending', 'reason' => $c->reason ?? null, 'officer' => $c?->officer?->name, 'decided_at' => $c->decided_at ?? null];
+            })->values(),
+            'profile' => StudentPresenter::profile($s),
+            'legacy_extra' => $s->legacy_extra,
+            'documents' => $documents,
+            'photos' => $photos,
+            'enrolment' => $enrolment,
+            'duplicates' => $this->dups->openFlagsFor($s->id)->load('student:id,surname,first_name,date_of_birth', 'otherStudent:id,surname,first_name,date_of_birth'),
+            'corrections' => $s->corrections()->latest()->get(),
+            'history' => $application->history->map(fn ($h) => ['from' => $h->from_status, 'to' => $h->to_status, 'reason' => $h->reason, 'by' => $h->user?->name, 'at' => $h->created_at]),
+            'consent' => $s->consents()->latest()->first(),
+        ];
+    }
+
+    public function setCheck(Request $r, Application $application, string $type)
+    {
+        $this->authorizeLga($r, $application->student->lga_id);
+        $data = $r->validate([
+            'status' => 'required|in:verified,rejected,needs_correction,pending',
+            'reason' => 'nullable|string|max:1000',
+        ]);
+        $roles = ['indigene' => ['indigene_officer', 'verification_officer', 'supervisor', 'super_admin'], 'biometrics' => ['biometric_officer', 'supervisor', 'super_admin']];
+        abort_unless($r->user()->hasAnyRole($roles[$type] ?? ['verification_officer', 'indigene_officer', 'supervisor', 'super_admin']), 403, 'Your role cannot decide this check.');
+        if ($data['status'] === 'pending') {
+            $this->apps->setCheckSystem($application, $type, 'pending', $data['reason'] ?? null, $r->user());
+        } else {
+            $this->apps->setCheck($application, $type, $data['status'], $data['reason'] ?? null, $r->user());
+        }
+
+        return $this->show($r, $application->fresh());
+    }
+
+    public function reviewDocument(Request $r, Document $document)
+    {
+        $this->authorizeLga($r, $document->student->lga_id);
+        $data = $r->validate(['status' => 'required|in:verified,rejected,needs_correction', 'reason' => 'required_unless:status,verified|nullable|string|max:1000']);
+        $document->update(['status' => $data['status'], 'review_reason' => $data['reason'] ?? null, 'reviewed_by' => $r->user()->id, 'reviewed_at' => now()]);
+        Audit::log('document.'.$data['status'], $document, ['reason' => $data['reason'] ?? null]);
+
+        return $document;
+    }
+
+    public function reviewFace(Request $r, FaceCapture $capture)
+    {
+        $this->authorizeLga($r, $capture->student->lga_id);
+        $data = $r->validate(['decision' => 'required|in:pass,flag']);
+        $capture->update(['match_band' => $data['decision']]);
+        Audit::log('face.reviewed', $capture, $data);
+
+        return $capture->only(['id', 'match_band']);
+    }
+
+    public function assign(Request $r, Application $application)
+    {
+        $data = $r->validate(['officer_id' => ['required', Rule::exists('users', 'id')->where('type', 'staff')]]);
+        $application->update(['assigned_officer_id' => $data['officer_id']]);
+        Audit::log('application.assigned', $application, $data);
+
+        return ['assigned_officer' => User::find($data['officer_id'])->only(['id', 'name'])];
+    }
+
+    public function accept(Request $r, Application $application)
+    {
+        $this->authorizeLga($r, $application->student->lga_id);
+        $data = $r->validate(['note' => 'nullable|string|max:1000']);
+        $this->apps->accept($application, $r->user(), $data['note'] ?? null);
+
+        return $this->show($r, $application->fresh());
+    }
+
+    public function reject(Request $r, Application $application)
+    {
+        $data = $r->validate(['reason' => 'required|string|max:1000']);
+        $this->apps->reject($application, $data['reason'], $r->user());
+
+        return $this->show($r, $application->fresh());
+    }
+
+    public function decideAppeal(Request $r, Application $application)
+    {
+        $data = $r->validate(['decision' => 'required|in:upheld,dismissed', 'note' => 'required|string|max:1000']);
+        $appeal = $application->appeals()->where('status', 'open')->firstOrFail();
+        $appeal->update(['status' => $data['decision'], 'decision_note' => $data['note'], 'decided_by' => $r->user()->id]);
+        if ($data['decision'] === 'upheld') {
+            $application->transition('under_verification', 'Appeal upheld: '.$data['note'], $r->user());
+            $application->checks()->whereIn('status', ['rejected'])->update(['status' => 'pending', 'reason' => null]);
+        } else {
+            $application->transition('rejected', 'Appeal dismissed: '.$data['note'], $r->user());
+        }
+        Audit::log('appeal.'.$data['decision'], $appeal);
+
+        return $this->show($r, $application->fresh());
+    }
+
+    public function officers()
+    {
+        return User::role(['verification_officer', 'indigene_officer'])->where('is_active', true)->orderBy('name')->get(['id', 'name']);
+    }
+
+    private function authorizeLga(Request $r, ?int $lgaId): void
+    {
+        $lgas = $r->user()->scopedLgaIds();
+        abort_if($lgas !== null && ! in_array($lgaId, $lgas), 403, 'This case is outside your LGA.');
+    }
+}
