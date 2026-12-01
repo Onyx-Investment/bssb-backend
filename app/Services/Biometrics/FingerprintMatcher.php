@@ -15,6 +15,13 @@ interface FingerprintMatcher
     /** 1:1 verification of a fresh template against the student's enrolled templates. */
     public function verify(int $studentId, string $probeTemplate): ?float;
 
+    /**
+     * 1:N search: which enrolled students does this fingerprint belong to? Best first.
+     *
+     * @return array{checked: bool, matches: array<int, array{student_id:int, score:float}>}
+     */
+    public function identify(string $probeTemplate): array;
+
     public function remove(int $studentId): void;
 
     public function available(): bool;

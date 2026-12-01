@@ -82,6 +82,10 @@ class Student extends Model
     public function appointments(): HasMany { return $this->hasMany(Appointment::class); }
     public function enrolment(): HasOne { return $this->hasOne(BiometricEnrolment::class); }
     public function corrections(): HasMany { return $this->hasMany(CorrectionRequest::class); }
+
+    public function bankAccount(): \Illuminate\Database\Eloquent\Relations\HasOne { return $this->hasOne(StudentBankAccount::class); }
+
+    public function payments(): HasMany { return $this->hasMany(Payment::class); }
     public function consents(): HasMany { return $this->hasMany(GuardianConsent::class); }
     public function claims(): HasMany { return $this->hasMany(RecordClaim::class); }
 

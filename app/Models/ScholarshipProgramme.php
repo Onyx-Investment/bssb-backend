@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ScholarshipProgramme extends Model
 {
-    protected $fillable = ['name', 'code', 'year', 'session', 'opens_at', 'closes_at', 'is_active', 'eligibility_rules', 'settings'];
+    protected $fillable = ['name', 'code', 'year', 'session', 'opens_at', 'closes_at', 'is_active', 'eligibility_rules', 'selection_rules', 'settings'];
 
     protected function casts(): array
     {
@@ -16,6 +16,7 @@ class ScholarshipProgramme extends Model
             'closes_at' => 'datetime',
             'is_active' => 'boolean',
             'eligibility_rules' => 'array',
+            'selection_rules' => 'array',
             'settings' => 'array',
         ];
     }
@@ -28,5 +29,37 @@ class ScholarshipProgramme extends Model
     public function documentTypes(): HasMany
     {
         return $this->hasMany(DocumentType::class);
+    }
+
+    public const DEFAULT_SELECTION = [
+        'jamb_weight' => 60,
+        'ssce_weight' => 40,
+        'total_awards' => 200,
+        'lga_quota' => 'equal', // none | equal | custom
+        'lga_quota_custom' => [], // lga_id => places
+        'priorities' => [
+            'female' => ['enabled' => false, 'points' => 5],
+            'courses' => ['enabled' => false, 'points' => 5, 'list' => ['Medicine and Surgery', 'Nursing Science', 'Pharmacy', 'Medical Laboratory Science']],
+            'bauchi_institution' => ['enabled' => false, 'points' => 3],
+        ],
+    ];
+
+    /** The selection rules with defaults filled in for anything not yet set. */
+    public function selectionRules(): array
+    {
+        $r = array_replace_recursive(self::DEFAULT_SELECTION, $this->selection_rules ?? []);
+        if (isset($this->selection_rules['priorities']['courses']['list'])) {
+            $r['priorities']['courses']['list'] = array_values($this->selection_rules['priorities']['courses']['list']);
+        }
+        if (isset($this->selection_rules['lga_quota_custom'])) {
+            $r['lga_quota_custom'] = $this->selection_rules['lga_quota_custom'];
+        }
+
+        return $r;
+    }
+
+    public static function active(): ?self
+    {
+        return self::where('is_active', true)->latest('year')->first();
     }
 }

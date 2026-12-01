@@ -54,7 +54,7 @@ class User extends Authenticatable
     /** LGA ids this staff member may see. Null means statewide (no restriction). */
     public function scopedLgaIds(): ?array
     {
-        if ($this->hasAnyRole(['super_admin', 'supervisor', 'executive', 'import_officer'])) {
+        if ($this->hasAnyRole(['super_admin', 'supervisor', 'executive', 'import_officer', 'finance_officer'])) {
             return null;
         }
         $ids = $this->scopes()->whereNotNull('lga_id')->pluck('lga_id')->all();

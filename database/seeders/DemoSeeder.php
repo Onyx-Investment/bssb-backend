@@ -71,6 +71,7 @@ class DemoSeeder extends Seeder
             ['indigene_officer', 'Indigene Officer Demo', 'indigene@bsguss.local', '+2348000000004', [$bauchi], []],
             ['biometric_officer', 'Biometric Officer Demo', 'biometrics@bsguss.local', '+2348000000005', [], [$centre]],
             ['executive', 'Executive Viewer Demo', 'executive@bsguss.local', '+2348000000006', [], []],
+            ['finance_officer', 'Finance Officer Demo', 'finance@bsguss.local', '+2348000000007', [], []],
         ];
         foreach ($staff as [$role, $name, $email, $phone, $lgas, $centres]) {
             $u = User::firstOrCreate(['email' => $email], ['name' => $name, 'phone' => $phone, 'type' => User::TYPE_STAFF, 'password' => 'Password-2026']);

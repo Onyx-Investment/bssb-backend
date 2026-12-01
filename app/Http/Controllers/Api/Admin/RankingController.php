@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Application;
+use App\Models\ScholarshipProgramme;
 use App\Services\MeritScore;
 use App\Support\Audit;
 use Illuminate\Http\Request;
@@ -37,11 +38,12 @@ class RankingController extends Controller
                     ->when($data['category'] ?? null, fn ($q, $v) => $q->whereHas('scholarshipAdmission.institution', fn ($i) => $i->where('category', $v)));
             })
             ->with(['student:id,surname,first_name,other_names,gender,lga_id,date_of_birth', 'student.lga:id,name', 'student.jambRecords:id,student_id,score',
-                'student.ssceRecords:id,student_id,subjects,exam_body', 'student.scholarshipAdmission.institution:id,name,acronym,category', 'student.scholarshipAdmission.course:id,name'])
+                'student.ssceRecords:id,student_id,subjects,exam_body', 'student.scholarshipAdmission.institution:id,name,acronym,category,state', 'student.scholarshipAdmission.course:id,name'])
             ->get(['id', 'student_id', 'reference', 'status', 'submitted_at', 'score']);
 
-        $rows = $apps->map(function (Application $a) {
-            $m = MeritScore::for($a->student);
+        $rules = ScholarshipProgramme::active()?->selectionRules() ?? ScholarshipProgramme::DEFAULT_SELECTION;
+        $rows = $apps->map(function (Application $a) use ($rules) {
+            $m = MeritScore::for($a->student, $rules);
             if ((float) $a->score !== $m['score']) {
                 $a->forceFill(['score' => $m['score']])->saveQuietly();
             }
@@ -60,6 +62,7 @@ class RankingController extends Controller
                 'jamb' => $m['jamb'],
                 'jamb_points' => $m['jamb_points'],
                 'ssce_points' => $m['ssce_points'],
+                'bonus' => $m['bonus'],
                 'best_five' => $m['best_five'],
                 'score' => $m['score'],
             ];
@@ -69,7 +72,7 @@ class RankingController extends Controller
 
         return [
             'total' => $rows->count(),
-            'weights' => ['jamb' => MeritScore::JAMB_WEIGHT, 'ssce' => MeritScore::SSCE_WEIGHT, 'grade_points' => MeritScore::GRADE_POINTS],
+            'weights' => ['jamb' => (float) $rules['jamb_weight'], 'ssce' => (float) $rules['ssce_weight'], 'grade_points' => MeritScore::GRADE_POINTS, 'priorities' => $rules['priorities']],
             'rows' => $rows->take($limit)->map(fn ($row, $i) => ['rank' => $i + 1] + $row)->values(),
         ];
     }

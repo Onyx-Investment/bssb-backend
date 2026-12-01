@@ -15,6 +15,11 @@ class NullFingerprintMatcher implements FingerprintMatcher
         return null;
     }
 
+    public function identify(string $probeTemplate): array
+    {
+        return ['checked' => false, 'matches' => []];
+    }
+
     public function remove(int $studentId): void {}
 
     public function available(): bool

@@ -34,7 +34,7 @@ class DatabaseSeeder extends Seeder
     private function roles(): void
     {
         app(PermissionRegistrar::class)->forgetCachedPermissions();
-        foreach (['super_admin', 'supervisor', 'import_officer', 'verification_officer', 'indigene_officer', 'biometric_officer', 'executive'] as $role) {
+        foreach (['super_admin', 'supervisor', 'import_officer', 'verification_officer', 'indigene_officer', 'biometric_officer', 'executive', 'finance_officer'] as $role) {
             Role::findOrCreate($role, 'web');
         }
     }

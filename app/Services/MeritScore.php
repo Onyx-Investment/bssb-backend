@@ -5,10 +5,11 @@ namespace App\Services;
 use App\Models\Student;
 
 /**
- * Ranks applicants by their submitted results, out of 100:
- *  - JAMB UTME score, out of 400, counts for 60 points;
- *  - best five SSCE grades (English and Mathematics always counted if present), A1 = 6 … C6 = 1, counts for 40 points.
- * The weights are deliberately simple so the ranking can be explained to anyone who asks.
+ * Ranks applicants by their submitted results. Weights come from the programme's selection rules
+ * (default: JAMB score out of 400 counts for 60 points, best five SSCE grades for 40):
+ *  - best five SSCE grades always count English and Mathematics if present; A1 = 6 … C6 = 1;
+ *  - priority groups the Board switches on (female students, priority courses, an institution in Bauchi State) add points.
+ * The rules are deliberately simple so the ranking can be explained to anyone who asks.
  */
 class MeritScore
 {
@@ -18,11 +19,13 @@ class MeritScore
 
     public const GRADE_POINTS = ['A1' => 6, 'B2' => 5, 'B3' => 4, 'C4' => 3, 'C5' => 2, 'C6' => 1];
 
-    /** @return array{score: float, jamb: int|null, jamb_points: float, ssce_points: float, best_five: array<string, string>} */
-    public static function for(Student $s): array
+    /** @return array{score: float, jamb: int|null, jamb_points: float, ssce_points: float, bonus_points: float, bonus: array<string, float>, best_five: array<string, string>} */
+    public static function for(Student $s, ?array $rules = null): array
     {
+        $jw = (float) ($rules['jamb_weight'] ?? self::JAMB_WEIGHT);
+        $sw = (float) ($rules['ssce_weight'] ?? self::SSCE_WEIGHT);
         $jamb = $s->jambRecords->max('score');
-        $jambPoints = $jamb ? min(400, (int) $jamb) / 400 * self::JAMB_WEIGHT : 0;
+        $jambPoints = $jamb ? min(400, (int) $jamb) / 400 * $jw : 0;
 
         // Best grade per subject across sittings.
         $best = [];
@@ -40,13 +43,35 @@ class MeritScore
         uasort($rest, fn ($a, $b) => self::GRADE_POINTS[$b] <=> self::GRADE_POINTS[$a]);
         $five = $core + array_slice($rest, 0, 5 - count($core), true);
         $ssce = array_sum(array_map(fn ($g) => self::GRADE_POINTS[$g], $five));
-        $sscePoints = $ssce / 30 * self::SSCE_WEIGHT;
+        $sscePoints = $ssce / 30 * $sw;
+
+        $bonus = [];
+        $p = $rules['priorities'] ?? [];
+        if (($p['female']['enabled'] ?? false) && $s->gender === 'female') {
+            $bonus['Female student'] = (float) $p['female']['points'];
+        }
+        $adm = $s->scholarshipAdmission;
+        $course = mb_strtoupper(trim($adm?->course?->name ?? $adm?->department ?? ''));
+        if (($p['courses']['enabled'] ?? false) && $course !== '') {
+            foreach ($p['courses']['list'] ?? [] as $c) {
+                if (mb_strtoupper(trim($c)) === $course) {
+                    $bonus['Priority course'] = (float) $p['courses']['points'];
+                    break;
+                }
+            }
+        }
+        if (($p['bauchi_institution']['enabled'] ?? false) && strcasecmp((string) $adm?->institution?->state, 'Bauchi') === 0) {
+            $bonus['Institution in Bauchi State'] = (float) $p['bauchi_institution']['points'];
+        }
+        $bonusPoints = array_sum($bonus);
 
         return [
-            'score' => round($jambPoints + $sscePoints, 2),
+            'score' => round($jambPoints + $sscePoints + $bonusPoints, 2),
             'jamb' => $jamb ? (int) $jamb : null,
             'jamb_points' => round($jambPoints, 2),
             'ssce_points' => round($sscePoints, 2),
+            'bonus_points' => round($bonusPoints, 2),
+            'bonus' => $bonus,
             'best_five' => $five,
         ];
     }

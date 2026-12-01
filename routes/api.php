@@ -168,6 +168,41 @@ Route::middleware('throttle:api')->group(function () {
             });
 
             // Settings
+            // Selection of award winners
+            Route::get('selection', [Admin\SelectionController::class, 'show'])->middleware('role:supervisor|super_admin|executive');
+            Route::get('selection/rules', [Admin\SelectionController::class, 'rules'])->middleware('role:super_admin');
+            Route::put('selection/rules', [Admin\SelectionController::class, 'saveRules'])->middleware('role:super_admin');
+            Route::post('selection/confirm', [Admin\SelectionController::class, 'confirm'])->middleware('role:supervisor|super_admin');
+            Route::post('selection/approve', [Admin\SelectionController::class, 'approve'])->middleware('role:executive|super_admin');
+
+            // Finance: payment rounds and bank schedules
+            Route::prefix('finance')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
+                Route::get('rounds', [Admin\FinanceController::class, 'rounds']);
+                Route::get('rounds/{round}', [Admin\FinanceController::class, 'round']);
+                Route::get('banks', [Admin\FinanceController::class, 'banks']);
+                Route::get('schedules/{schedule}/download', [Admin\FinanceController::class, 'download']);
+                Route::post('schedules/{schedule}/approve', [Admin\FinanceController::class, 'approveSchedule'])->middleware('role:supervisor|super_admin|executive');
+                Route::middleware('role:finance_officer|super_admin')->group(function () {
+                    Route::post('rounds', [Admin\FinanceController::class, 'createRound']);
+                    Route::put('rounds/{round}', [Admin\FinanceController::class, 'updateRound']);
+                    Route::post('rounds/{round}/add-students', [Admin\FinanceController::class, 'addStudents']);
+                    Route::post('rounds/{round}/schedule', [Admin\FinanceController::class, 'prepareSchedule']);
+                    Route::put('payments/{payment}/amount', [Admin\FinanceController::class, 'setAmount']);
+                    Route::put('payments/{payment}/hold', [Admin\FinanceController::class, 'hold']);
+                    Route::post('schedules/{schedule}/paid', [Admin\FinanceController::class, 'markPaid']);
+                    Route::post('schedules/{schedule}/cancel', [Admin\FinanceController::class, 'cancelSchedule']);
+                });
+            });
+
+            // Disbursement desk
+            Route::prefix('disbursement')->middleware('role:finance_officer|biometric_officer|supervisor|super_admin')->group(function () {
+                Route::post('identify', [Admin\DisbursementController::class, 'identify']);
+                Route::get('search', [Admin\DisbursementController::class, 'search']);
+                Route::get('students/{student}', [Admin\DisbursementController::class, 'show']);
+                Route::put('students/{student}/bank', [Admin\DisbursementController::class, 'saveBank']);
+                Route::post('payments/{payment}/verify', [Admin\DisbursementController::class, 'verify']);
+            });
+
             Route::get('rankings', [Admin\RankingController::class, 'index'])->middleware('role:executive|super_admin|supervisor');
 
             Route::prefix('settings')->group(function () {

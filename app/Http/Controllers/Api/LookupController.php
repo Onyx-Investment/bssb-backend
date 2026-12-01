@@ -19,7 +19,10 @@ class LookupController extends Controller
     {
         $p = ScholarshipProgramme::where('is_active', true)->latest('year')->first();
 
-        return ['programme' => $p?->only(['id', 'name', 'code', 'year', 'session', 'opens_at', 'closes_at'])];
+        return [
+            'programme' => $p?->only(['id', 'name', 'code', 'year', 'session', 'opens_at', 'closes_at']),
+            'selection' => $p ? \App\Http\Controllers\Api\Admin\SelectionController::publicSummary($p) : null,
+        ];
     }
 
     public function lgas()
