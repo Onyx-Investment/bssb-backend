@@ -46,6 +46,15 @@ class User extends Authenticatable
         return $this->hasMany(StaffScope::class);
     }
 
+    /**
+     * The super admin may approve anything, including what they prepared, requested or enrolled themselves.
+     * Everyone else needs a second person. A self-approval is marked in the audit log.
+     */
+    public function canApproveOwn(): bool
+    {
+        return $this->hasRole('super_admin');
+    }
+
     public function isStaff(): bool
     {
         return $this->type === self::TYPE_STAFF;

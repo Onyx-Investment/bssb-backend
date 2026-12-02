@@ -12,9 +12,14 @@ use Illuminate\Support\Facades\Route;
 | Student routes: /student/*  ·  Officer routes: /admin/*  ·  Signed file links: /files/*
 */
 
+// Paystack transfer results (signed by Paystack; outside the rate limit, as Paystack may send many at once).
+Route::post('webhooks/paystack', \App\Http\Controllers\Api\PaystackWebhookController::class);
+
 Route::middleware('throttle:api')->group(function () {
     // ---------- Public lookups ----------
     Route::get('programme', [LookupController::class, 'programme']);
+    Route::get('branding', [LookupController::class, 'branding']);
+    Route::get('banks', [LookupController::class, 'banks']);
     Route::get('lgas', [LookupController::class, 'lgas']);
     Route::get('institutions', [LookupController::class, 'institutions']);
     Route::get('institutions/{institution}/courses', [LookupController::class, 'courses']);
@@ -47,6 +52,7 @@ Route::middleware('throttle:api')->group(function () {
         Route::put('application/personal', [Student\ApplicationController::class, 'savePersonal']);
         Route::put('application/academic', [Student\ApplicationController::class, 'saveAcademic']);
         Route::put('application/admission', [Student\ApplicationController::class, 'saveAdmission']);
+        Route::put('application/bank', [Student\ApplicationController::class, 'saveBank']);
         Route::post('application/consent', [Student\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
         Route::post('application/consent/verify', [Student\ApplicationController::class, 'consentVerify']);
         Route::post('application/submit', [Student\ApplicationController::class, 'submit']);
@@ -111,6 +117,7 @@ Route::middleware('throttle:api')->group(function () {
                 Route::get('cases/officers', [Admin\CaseController::class, 'officers']);
                 Route::get('cases/{application}', [Admin\CaseController::class, 'show']);
                 Route::put('cases/{application}/checks/{type}', [Admin\CaseController::class, 'setCheck']);
+                Route::put('cases/{application}/bank', [Admin\CaseController::class, 'saveBank']);
                 Route::put('documents/{document}/review', [Admin\CaseController::class, 'reviewDocument']);
                 Route::put('faces/{capture}/review', [Admin\CaseController::class, 'reviewFace']);
                 Route::get('corrections', [Admin\CorrectionController::class, 'index']);
@@ -141,6 +148,7 @@ Route::middleware('throttle:api')->group(function () {
                     Route::put('personal', [Admin\Assisted\ApplicationController::class, 'savePersonal']);
                     Route::put('academic', [Admin\Assisted\ApplicationController::class, 'saveAcademic']);
                     Route::put('admission', [Admin\Assisted\ApplicationController::class, 'saveAdmission']);
+                    Route::put('bank', [Admin\Assisted\ApplicationController::class, 'saveBank']);
                     Route::post('consent', [Admin\Assisted\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
                     Route::post('consent/verify', [Admin\Assisted\ApplicationController::class, 'consentVerify']);
                     Route::post('consent/attest', [Admin\Assisted\ApplicationController::class, 'consentAttest']);
@@ -168,6 +176,53 @@ Route::middleware('throttle:api')->group(function () {
             });
 
             // Settings
+            // Secondary school scholarship (indigent pupils)
+            Route::prefix('secondary')->group(function () {
+                Route::middleware('role:verification_officer|indigene_officer|biometric_officer|supervisor|super_admin|executive|finance_officer')->group(function () {
+                    Route::get('options', [Admin\Secondary\PupilController::class, 'options']);
+                    Route::get('stats', [Admin\Secondary\PupilController::class, 'stats']);
+                    Route::get('pupils', [Admin\Secondary\PupilController::class, 'index']);
+                    Route::get('pupils/{pupil}', [Admin\Secondary\PupilController::class, 'show']);
+                    Route::get('schools', [Admin\Secondary\SchoolController::class, 'index']);
+                });
+                Route::middleware('role:verification_officer|supervisor|super_admin')->group(function () {
+                    Route::post('pupils', [Admin\Secondary\PupilController::class, 'store']);
+                    Route::put('pupils/{pupil}', [Admin\Secondary\PupilController::class, 'update']);
+                    Route::post('pupils/{pupil}/documents', [Admin\Secondary\PupilController::class, 'upload']);
+                    Route::put('pupils/{pupil}/bank', [Admin\Secondary\PupilController::class, 'saveBank']);
+                    Route::put('pupils/{pupil}/own-bank', [Admin\Secondary\PupilController::class, 'saveOwnBank']);
+                    Route::put('pupils/{pupil}/checks/{type}', [Admin\Secondary\PupilController::class, 'setCheck']);
+                    Route::put('pupils/{pupil}/pay-to', [Admin\Secondary\PupilController::class, 'setPayTo']);
+                    Route::post('schools', [Admin\Secondary\SchoolController::class, 'save']);
+                    Route::put('schools/{school}', [Admin\Secondary\SchoolController::class, 'save']);
+                });
+                Route::put('schools/{school}/bank', [Admin\Secondary\SchoolController::class, 'saveBank'])->middleware('role:finance_officer|supervisor|super_admin');
+                // Screening desk (live photo and fingerprints at a verification centre)
+                Route::middleware('role:biometric_officer|verification_officer|supervisor|super_admin')->group(function () {
+                    Route::get('screening', [Admin\Secondary\ScreeningController::class, 'index']);
+                    Route::get('pupils/{pupil}/screening', [Admin\Secondary\ScreeningController::class, 'show']);
+                    Route::post('pupils/{pupil}/screening/photo-session', [Admin\Secondary\ScreeningController::class, 'photoSession']);
+                    Route::post('pupils/{pupil}/screening/photo', [Admin\Secondary\ScreeningController::class, 'photo']);
+                    Route::post('pupils/{pupil}/screening/fingerprints', [Admin\Secondary\ScreeningController::class, 'fingerprints']);
+                });
+                Route::middleware('role:supervisor|super_admin')->group(function () {
+                    Route::post('pupils/{pupil}/screening/approve-exceptions', [Admin\Secondary\ScreeningController::class, 'approveExceptions']);
+                    Route::post('pupils/{pupil}/screening/clear-duplicate', [Admin\Secondary\ScreeningController::class, 'clearDuplicate']);
+                });
+                Route::middleware('role:supervisor|super_admin')->group(function () {
+                    Route::post('pupils/{pupil}/approve', [Admin\Secondary\PupilController::class, 'approve']);
+                    Route::post('pupils/{pupil}/reject', [Admin\Secondary\PupilController::class, 'reject']);
+                    Route::post('pupils/{pupil}/withdraw', [Admin\Secondary\PupilController::class, 'withdraw']);
+                });
+            });
+
+            // Budget against disbursement
+            Route::get('budget', [Admin\BudgetController::class, 'show'])->middleware('role:executive|supervisor|super_admin|finance_officer');
+            // Budget top-ups: requested by finance, a supervisor or the super admin; decided by the executive or the super admin.
+            Route::post('budget/{programme}/topups', [Admin\BudgetController::class, 'requestTopup'])->middleware('role:finance_officer|supervisor|super_admin');
+            Route::post('budget/topups/{topup}/{decision}', [Admin\BudgetController::class, 'decideTopup'])->whereIn('decision', ['approve', 'reject'])->middleware('role:executive|super_admin');
+            Route::post('budget/topups/{topup}/cancel', [Admin\BudgetController::class, 'cancelTopup'])->middleware('role:finance_officer|supervisor|super_admin');
+
             // Selection of award winners
             Route::get('selection', [Admin\SelectionController::class, 'show'])->middleware('role:supervisor|super_admin|executive');
             Route::get('selection/rules', [Admin\SelectionController::class, 'rules'])->middleware('role:super_admin');
@@ -175,22 +230,35 @@ Route::middleware('throttle:api')->group(function () {
             Route::post('selection/confirm', [Admin\SelectionController::class, 'confirm'])->middleware('role:supervisor|super_admin');
             Route::post('selection/approve', [Admin\SelectionController::class, 'approve'])->middleware('role:executive|super_admin');
 
+            // Graduation and payment stoppages
+            Route::prefix('stoppages')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
+                Route::get('/', [Admin\StoppageController::class, 'index']);
+                Route::put('tertiary/{application}', [Admin\StoppageController::class, 'setTertiary'])->middleware('role:supervisor|super_admin');
+                Route::put('secondary/{pupil}', [Admin\StoppageController::class, 'setSecondary'])->middleware('role:supervisor|super_admin');
+            });
+
             // Finance: payment rounds and bank schedules
             Route::prefix('finance')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
                 Route::get('rounds', [Admin\FinanceController::class, 'rounds']);
                 Route::get('rounds/{round}', [Admin\FinanceController::class, 'round']);
                 Route::get('banks', [Admin\FinanceController::class, 'banks']);
+                Route::get('pay-to-options', [Admin\FinanceController::class, 'payToOptions']);
                 Route::get('schedules/{schedule}/download', [Admin\FinanceController::class, 'download']);
+                Route::get('rounds/{round}/print', [Admin\FinanceController::class, 'print']);
                 Route::post('schedules/{schedule}/approve', [Admin\FinanceController::class, 'approveSchedule'])->middleware('role:supervisor|super_admin|executive');
                 Route::middleware('role:finance_officer|super_admin')->group(function () {
                     Route::post('rounds', [Admin\FinanceController::class, 'createRound']);
                     Route::put('rounds/{round}', [Admin\FinanceController::class, 'updateRound']);
                     Route::post('rounds/{round}/add-students', [Admin\FinanceController::class, 'addStudents']);
                     Route::post('rounds/{round}/schedule', [Admin\FinanceController::class, 'prepareSchedule']);
+                    Route::post('rounds/{round}/verify', [Admin\FinanceController::class, 'verifyMany']);
                     Route::put('payments/{payment}/amount', [Admin\FinanceController::class, 'setAmount']);
                     Route::put('payments/{payment}/hold', [Admin\FinanceController::class, 'hold']);
                     Route::post('schedules/{schedule}/paid', [Admin\FinanceController::class, 'markPaid']);
                     Route::post('schedules/{schedule}/cancel', [Admin\FinanceController::class, 'cancelSchedule']);
+                    // Pay an approved schedule straight into beneficiaries' accounts through Paystack.
+                    Route::post('schedules/{schedule}/paystack', [Admin\FinanceController::class, 'payWithPaystack']);
+                    Route::post('schedules/{schedule}/paystack/check', [Admin\FinanceController::class, 'checkPaystack']);
                 });
             });
 
@@ -229,6 +297,13 @@ Route::middleware('throttle:api')->group(function () {
                     Route::put('institutions/{institution}/courses/{course}', [Admin\SettingsController::class, 'saveCourse']);
                     Route::post('programmes', [Admin\SettingsController::class, 'saveProgramme']);
                     Route::put('programmes/{programme}', [Admin\SettingsController::class, 'saveProgramme']);
+                    Route::put('branding', [Admin\SettingsController::class, 'saveBranding']);
+                    Route::get('integrations', [Admin\SettingsController::class, 'integrations']);
+                    Route::put('sms', [Admin\SettingsController::class, 'saveSms']);
+                    Route::put('paystack', [Admin\SettingsController::class, 'savePaystack']);
+                    Route::post('paystack/test', [Admin\SettingsController::class, 'testPaystack']);
+                    Route::put('paystack/transfers', [Admin\SettingsController::class, 'savePaystackTransfers']);
+                    Route::get('paystack/balance', [Admin\SettingsController::class, 'paystackBalance']);
                     Route::get('users', [Admin\SettingsController::class, 'users']);
                     Route::get('roles', [Admin\SettingsController::class, 'roles']);
                     Route::post('users', [Admin\SettingsController::class, 'saveUser']);
@@ -246,5 +321,7 @@ Route::prefix('files')->middleware(['signed', 'throttle:api'])->group(function (
     Route::get('faces/{capture}', [FileController::class, 'face'])->name('files.face');
     Route::get('legacy/{student}', [FileController::class, 'legacyPhoto'])->name('files.legacy');
     Route::get('passport/{student}', [FileController::class, 'passport'])->name('files.passport');
+    Route::get('pupil-documents/{document}', [FileController::class, 'pupilDocument'])->name('files.pupil_document');
+    Route::get('secondary-screening/{pupil}', [FileController::class, 'secondaryScreening'])->name('files.secondary_screening');
     Route::get('signatories/{signatory}/{kind}', [FileController::class, 'signatory'])->name('files.signatory')->whereIn('kind', ['signature', 'stamp']);
 });

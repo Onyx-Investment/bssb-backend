@@ -52,7 +52,7 @@ class FaceController extends Controller
             'user_agent' => substr((string) $r->userAgent(), 0, 250),
         ]);
 
-        if (! $capture->liveness_passed) {
+        if ($capture->liveness_passed === false) {
             throw ValidationException::withMessages(['image' => 'We could not confirm the liveness check. Follow the prompts on screen and try again.']);
         }
         $this->apps->draftFor($s, $this->officer($r))->markStep('photo');

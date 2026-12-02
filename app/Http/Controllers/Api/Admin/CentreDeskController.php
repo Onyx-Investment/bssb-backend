@@ -48,9 +48,9 @@ class CentreDeskController extends Controller
         $r->validate(['qr_token' => 'required|string']);
         $a = Appointment::where('qr_token', $r->qr_token)->firstOrFail();
         $centres = $r->user()->scopedCentreIds();
-        abort_if($centres !== null && ! in_array($a->verification_centre_id, $centres), 403, 'This appointment is for another centre.');
+        abort_if($centres !== null && ! in_array($a->verification_centre_id, $centres), 403, 'This screening is booked at another centre.');
         if ($a->status === 'cancelled') {
-            throw ValidationException::withMessages(['qr_token' => 'This appointment was cancelled.']);
+            throw ValidationException::withMessages(['qr_token' => 'This screening booking was cancelled.']);
         }
         if (! $a->appointment_date->isToday()) {
             throw ValidationException::withMessages(['qr_token' => 'This appointment is for '.$a->appointment_date->toFormattedDateString().'.']);
@@ -90,7 +90,7 @@ class CentreDeskController extends Controller
     {
         $r->validate(['q' => 'required|string|min:3']);
 
-        return Student::search($r->q)->inLgas($r->user()->scopedLgaIds())->with('lga:id,name', 'latestApplication:id,student_id,reference,status')->limit(20)->get()
+        return Student::search($r->q)->inLgas($r->user()->scopedLgaIds())->with('lga:id,name', 'latestApplication:applications.id,applications.student_id,applications.reference,applications.status')->limit(20)->get()
             ->map(fn ($s) => ['id' => $s->id, 'full_name' => $s->full_name, 'lga' => $s->lga?->name, 'date_of_birth' => $s->date_of_birth?->toDateString(), 'application' => $s->latestApplication?->only(['reference', 'status'])]);
     }
 

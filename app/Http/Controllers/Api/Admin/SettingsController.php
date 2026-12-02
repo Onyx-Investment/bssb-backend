@@ -137,7 +137,9 @@ class SettingsController extends Controller
     public function saveInstitutionCategories(Request $r)
     {
         $data = $r->validate(['categories' => 'required|array', 'categories.*' => 'boolean']);
-        $value = array_intersect_key($data['categories'], Settings::CATEGORIES) + array_fill_keys(Settings::enabledCategories(), true);
+        // Start from the full current state of every kind, so a kind already off stays off.
+        $current = collect(Settings::CATEGORIES)->mapWithKeys(fn ($l, $k) => [$k => in_array($k, Settings::enabledCategories(), true)])->all();
+        $value = array_map('boolval', array_intersect_key($data['categories'], Settings::CATEGORIES)) + $current;
         if (! array_filter($value)) {
             throw ValidationException::withMessages(['categories' => 'At least one kind of institution must stay on.']);
         }
@@ -196,14 +198,20 @@ class SettingsController extends Controller
             'code' => ['required', 'string', 'max:30', Rule::unique('scholarship_programmes', 'code')->ignore($programme?->id)],
             'year' => 'required|integer|min:2024|max:2100',
             'session' => 'required|string|max:20',
+            'level' => 'nullable|in:tertiary,secondary',
+            'budget' => 'nullable|numeric|min:0|max:999999999999',
             'opens_at' => 'nullable|date',
             'closes_at' => 'nullable|date|after:opens_at',
             'is_active' => 'boolean',
             'eligibility_rules' => 'nullable|array',
         ]);
+        // The budget changes only through approved top-ups (Dashboard → Budget).
+        unset($data['budget']);
         $programme = DB::transaction(function () use ($data, $programme) {
+            $data['level'] ??= $programme?->level ?? 'tertiary';
             if ($data['is_active'] ?? false) {
-                ScholarshipProgramme::where('id', '!=', $programme?->id)->update(['is_active' => false]);
+                // One current programme per scheme.
+                ScholarshipProgramme::where('level', $data['level'])->where('id', '!=', $programme?->id)->update(['is_active' => false]);
             }
 
             return $programme ? tap($programme)->update($data) : ScholarshipProgramme::create($data);
@@ -211,6 +219,113 @@ class SettingsController extends Controller
         Audit::log('settings.programme_saved', $programme);
 
         return $programme;
+    }
+
+    // ----- Software name -----
+    public function saveBranding(Request $r)
+    {
+        $data = $r->validate([
+            'name' => 'required|string|min:3|max:150',
+            'short_name' => 'required|string|min:3|max:60',
+            'abbreviation' => 'required|string|min:2|max:15|regex:/^[A-Za-z0-9][A-Za-z0-9 .&-]*$/',
+            'organisation' => 'required|string|min:3|max:120',
+        ], ['abbreviation.regex' => 'Use letters and numbers only (for example BSGUSS).']);
+        $old = \App\Support\Branding::all();
+        $new = \App\Support\Branding::save($data);
+        Audit::log('settings.branding_saved', null, ['from' => $old, 'to' => $new]);
+
+        return $new;
+    }
+
+    // ----- SMS and Paystack -----
+    public function integrations(\App\Services\Banking\Paystack $paystack)
+    {
+        $secret = \App\Support\Integrations::paystackSecret();
+        $public = \App\Support\Integrations::paystackPublic();
+        $driver = config('bsguss.sms.driver');
+
+        return [
+            'sms' => \App\Support\Integrations::sms() + [
+                'gateway' => $driver,
+                'gateway_ready' => $driver !== 'termii' || (bool) config('bsguss.sms.termii.api_key'),
+                'sender_id' => $driver === 'termii' ? config('bsguss.sms.termii.sender_id') : null,
+                'held_last_7_days' => \App\Models\SmsLog::where('status', 'disabled')->where('created_at', '>=', now()->subDays(7))->count(),
+                'sent_last_7_days' => \App\Models\SmsLog::whereIn('status', ['sent', 'logged'])->where('created_at', '>=', now()->subDays(7))->count(),
+            ],
+            'paystack' => [
+                'transfers_enabled' => \App\Support\Integrations::transfersEnabled(),
+                'webhook_url' => url('/api/v1/webhooks/paystack'),
+                'source' => \App\Support\Integrations::paystackSource(),
+                'secret_masked' => \App\Support\Integrations::mask($secret),
+                'public_key' => $public,
+                'mode' => \App\Support\Integrations::mode($secret),
+            ],
+        ];
+    }
+
+    public function saveSms(Request $r)
+    {
+        $data = $r->validate(['enabled' => 'required|boolean', 'codes_when_disabled' => 'required|boolean']);
+        $old = \App\Support\Integrations::sms();
+        $new = \App\Support\Integrations::saveSms($data['enabled'], $data['codes_when_disabled']);
+        Audit::log('settings.sms_saved', null, ['from' => $old, 'to' => $new]);
+
+        return $this->integrations(app(\App\Services\Banking\Paystack::class));
+    }
+
+    public function savePaystack(Request $r, \App\Services\Banking\Paystack $paystack)
+    {
+        $data = $r->validate([
+            'secret_key' => ['nullable', 'string', 'max:200', 'regex:/^sk_(live|test)_[A-Za-z0-9]+$/'],
+            'public_key' => ['nullable', 'string', 'max:200', 'regex:/^pk_(live|test)_[A-Za-z0-9]+$/'],
+            'remove_secret' => 'boolean',
+        ], [
+            'secret_key.regex' => 'A secret key starts with sk_live_ or sk_test_.',
+            'public_key.regex' => 'A public key starts with pk_live_ or pk_test_.',
+        ]);
+        $secret = ! empty($data['remove_secret']) ? '' : ($data['secret_key'] ?? null);
+        $check = null;
+        if ($secret) {
+            // A key Paystack turns down is refused; if Paystack cannot be reached, the key is saved and the admin is told to test it later.
+            $check = $paystack->test($secret);
+            if ($check['rejected']) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['secret_key' => $check['message']]);
+            }
+        }
+        if (! empty($data['secret_key']) && ! empty($data['public_key'])
+            && \App\Support\Integrations::mode($data['secret_key']) !== \App\Support\Integrations::mode($data['public_key'])) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['public_key' => 'The public key and secret key must both be live or both be test keys.']);
+        }
+        \App\Support\Integrations::savePaystack($secret, $r->has('public_key') ? (string) ($data['public_key'] ?? '') : null);
+        Audit::log('settings.paystack_saved', null, ['secret' => $secret === null ? 'unchanged' : ($secret === '' ? 'removed' : 'changed'), 'mode' => \App\Support\Integrations::mode(\App\Support\Integrations::paystackSecret())]);
+
+        return $this->integrations($paystack) + ['check' => $check];
+    }
+
+    public function savePaystackTransfers(Request $r)
+    {
+        $on = (bool) $r->validate(['enabled' => 'required|boolean'])['enabled'];
+        if ($on && ! \App\Support\Integrations::paystackSecret()) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['enabled' => 'Save a Paystack secret key first.']);
+        }
+        \App\Support\Integrations::setTransfersEnabled($on);
+        Audit::log('settings.paystack_transfers', null, ['enabled' => $on]);
+
+        return $this->integrations(app(\App\Services\Banking\Paystack::class));
+    }
+
+    public function paystackBalance(\App\Services\Banking\Paystack $paystack)
+    {
+        abort_unless($paystack->configured(), 422, 'No Paystack secret key is set.');
+        $b = $paystack->balance();
+        abort_if($b === null, 422, 'The Paystack balance could not be read. Check the key and the connection.');
+
+        return ['balance' => $b];
+    }
+
+    public function testPaystack(\App\Services\Banking\Paystack $paystack)
+    {
+        return $paystack->test();
     }
 
     // ----- Staff -----
@@ -232,9 +347,9 @@ class SettingsController extends Controller
             abort(404);
         }
         $data = $r->validate([
-            'name' => 'required|string|max:120',
+            'name' => ['required', 'string', 'max:120', new \App\Rules\PersonName],
             'email' => ['required', 'email', Rule::unique('users', 'email')->ignore($user?->id)],
-            'phone' => 'required|string',
+            'phone' => ['required', new \App\Rules\NigerianPhone],
             'password' => [$user ? 'nullable' : 'required', Password::min(10)->letters()->numbers()],
             'roles' => 'required|array|min:1',
             'roles.*' => 'exists:roles,name',

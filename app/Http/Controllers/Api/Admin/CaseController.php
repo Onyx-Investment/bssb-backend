@@ -15,6 +15,7 @@ use App\Support\StudentPresenter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /** Verification queue and the case view officers work in. */
 class CaseController extends Controller
@@ -104,7 +105,22 @@ class CaseController extends Controller
             'corrections' => $s->corrections()->latest()->get(),
             'history' => $application->history->map(fn ($h) => ['from' => $h->from_status, 'to' => $h->to_status, 'reason' => $h->reason, 'by' => $h->user?->name, 'at' => $h->created_at]),
             'consent' => $s->consents()->latest()->first(),
+            'bank' => $s->bankAccount?->summary(),
         ];
+    }
+
+    /** The officer adds or corrects the student's bank account during verification. */
+    public function saveBank(Request $r, Application $application)
+    {
+        $this->authorizeLga($r, $application->student->lga_id);
+        $data = $r->validate(['bank_code' => 'required|string|max:20', 'account_number' => 'required|string|max:20']);
+        $check = $application->checks()->where('type', 'bank')->first();
+        if ($check?->status === 'verified') {
+            throw ValidationException::withMessages(['bank' => 'The Bank account check is already verified. Set it back to pending to change the account.']);
+        }
+        app(\App\Services\Banking\BankAccountService::class)->saveForStudent($application->student, $data, $r->user());
+
+        return $this->show($r, $application->fresh());
     }
 
     public function setCheck(Request $r, Application $application, string $type)
@@ -116,6 +132,15 @@ class CaseController extends Controller
         ]);
         $roles = ['indigene' => ['indigene_officer', 'verification_officer', 'supervisor', 'super_admin'], 'biometrics' => ['biometric_officer', 'supervisor', 'super_admin']];
         abort_unless($r->user()->hasAnyRole($roles[$type] ?? ['verification_officer', 'indigene_officer', 'supervisor', 'super_admin']), 403, 'Your role cannot decide this check.');
+        if ($type === 'bank' && $data['status'] === 'verified') {
+            $acc = $application->student->bankAccount;
+            if (! $acc) {
+                throw ValidationException::withMessages(['status' => 'Add the student\'s bank account before verifying this check.']);
+            }
+            if ($acc->name_check === 'mismatch' && ! ($data['reason'] ?? null)) {
+                throw ValidationException::withMessages(['reason' => 'The bank name does not match the student. Give a reason to verify it anyway.']);
+            }
+        }
         if ($data['status'] === 'pending') {
             $this->apps->setCheckSystem($application, $type, 'pending', $data['reason'] ?? null, $r->user());
         } else {

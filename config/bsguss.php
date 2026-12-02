@@ -31,6 +31,9 @@ return [
         'token' => env('FACE_SERVICE_TOKEN'),
         'pass_threshold' => (float) env('FACE_MATCH_PASS', 0.60),
         'review_threshold' => (float) env('FACE_MATCH_REVIEW', 0.45),
+        // Liveness challenge (blink/turn/smile) before the photo. Off: the biometric officer takes a plain webcam
+        // photo at screening, with the student in front of them, together with the fingerprints.
+        'liveness' => (bool) env('FACE_LIVENESS', false),
         'challenge_actions' => ['blink', 'turn_left', 'turn_right', 'smile'],
         'challenge_length' => 2,
         'session_ttl_minutes' => 5,
@@ -91,6 +94,34 @@ return [
         'guardian_phone' => ['label' => 'Parent/guardian phone'],
     ],
 
+    // Columns a secondary school student upload can map to (Secondary → Student uploads).
+    'secondary_import_fields' => [
+        'surname' => ['label' => 'Surname', 'required' => true],
+        'first_name' => ['label' => 'First name', 'required' => true],
+        'other_names' => ['label' => 'Other names'],
+        'full_name' => ['label' => 'Full name (split automatically)'],
+        'gender' => ['label' => 'Gender', 'required' => true],
+        'date_of_birth' => ['label' => 'Date of birth'],
+        'class_level' => ['label' => 'Class (JSS1 to SS3)', 'required' => true],
+        'admission_number' => ['label' => 'Admission number'],
+        'school' => ['label' => 'School', 'required' => true],
+        'school_lga' => ['label' => "School's LGA"],
+        'lga' => ['label' => 'LGA of origin', 'required' => true],
+        'ward' => ['label' => 'Ward'],
+        'community' => ['label' => 'Community'],
+        'address' => ['label' => 'Home address'],
+        'guardian_name' => ['label' => 'Parent/guardian name', 'required' => true],
+        'guardian_relationship' => ['label' => 'Relationship to the student'],
+        'guardian_phone' => ['label' => 'Parent/guardian phone'],
+        'guardian_occupation' => ['label' => 'Parent/guardian occupation'],
+        'household_size' => ['label' => 'People in the household'],
+        'household_income' => ['label' => 'Household income (monthly)'],
+        'reasons' => ['label' => 'Why the family needs support'],
+        'indigence_note' => ['label' => 'Note'],
+        'annual_fee' => ['label' => 'School fees per session'],
+        'pay_to' => ['label' => 'Pay to (school, parent or student)'],
+    ],
+
     // Verification checks every application goes through.
     'checks' => [
         'identity' => 'Identity',
@@ -99,6 +130,7 @@ return [
         'ssce' => 'SSCE',
         'admission' => 'Admission',
         'biometrics' => 'Biometrics',
+        'bank' => 'Bank account',
     ],
 
     // Fields that need supervisor approval when changed through a correction request.

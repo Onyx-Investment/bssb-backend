@@ -32,7 +32,7 @@ class OtpService
             'expires_at' => now()->addMinutes($cfg['ttl_minutes']),
         ]);
 
-        $this->sms->send($phone, "Your BSGUSS verification code is {$code}. It expires in {$cfg['ttl_minutes']} minutes. Do not share it.", 'otp');
+        $this->sms->send($phone, "Your ".\App\Support\Branding::get('abbreviation')." verification code is {$code}. It expires in {$cfg['ttl_minutes']} minutes. Do not share it.", 'otp');
     }
 
     public function verify(string $phone, string $purpose, string $code): void

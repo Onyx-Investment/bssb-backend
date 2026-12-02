@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ScholarshipProgramme extends Model
 {
-    protected $fillable = ['name', 'code', 'year', 'session', 'opens_at', 'closes_at', 'is_active', 'eligibility_rules', 'selection_rules', 'settings'];
+    protected $fillable = ['name', 'code', 'level', 'budget', 'year', 'session', 'opens_at', 'closes_at', 'is_active', 'eligibility_rules', 'selection_rules', 'settings'];
 
     protected function casts(): array
     {
@@ -15,6 +15,7 @@ class ScholarshipProgramme extends Model
             'opens_at' => 'datetime',
             'closes_at' => 'datetime',
             'is_active' => 'boolean',
+            'budget' => 'float',
             'eligibility_rules' => 'array',
             'selection_rules' => 'array',
             'settings' => 'array',
@@ -58,8 +59,16 @@ class ScholarshipProgramme extends Model
         return $r;
     }
 
-    public static function active(): ?self
+    public const LEVELS = ['tertiary' => 'Tertiary (university, polytechnic, college of education)', 'secondary' => 'Secondary school (students from indigent homes)'];
+
+    /** The current programme of a scheme. */
+    public static function active(string $level = 'tertiary'): ?self
     {
-        return self::where('is_active', true)->latest('year')->first();
+        return self::where('level', $level)->where('is_active', true)->latest('year')->first();
+    }
+
+    public function budgetTopups(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(BudgetTopup::class);
     }
 }

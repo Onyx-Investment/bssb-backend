@@ -24,17 +24,19 @@ class ImportController extends Controller
 {
     public function __construct(private ImportService $service) {}
 
-    public function fields()
+    public function fields(Request $r)
     {
         return [
-            'fields' => config('bsguss.import_fields'),
-            'saved_mappings' => ImportMapping::latest()->get(['id', 'name', 'source_name', 'column_map']),
+            'fields' => ImportService::fieldsFor($r->query('kind', 'register')),
+            // Only mappings made for this kind of upload (their fields all exist here).
+            'saved_mappings' => ImportMapping::latest()->get(['id', 'name', 'source_name', 'column_map'])
+                ->filter(fn ($m) => ! array_diff(array_keys($m->column_map ?? []), array_keys(ImportService::fieldsFor($r->query('kind', 'register')))))->values(),
         ];
     }
 
-    public function index()
+    public function index(Request $r)
     {
-        return ImportBatch::with('uploader:id,name')->latest()->paginate(20);
+        return ImportBatch::with('uploader:id,name')->where('kind', $r->query('kind', 'register'))->latest()->paginate(20);
     }
 
     public function store(Request $r)
@@ -42,9 +44,10 @@ class ImportController extends Controller
         $r->validate([
             'file' => 'required|file|max:'.config('bsguss.import.max_upload_kb').'|mimes:csv,txt,xlsx,ods',
             'source_name' => 'required|string|max:200',
+            'kind' => 'nullable|in:register,secondary',
         ]);
 
-        return response()->json($this->service->create($r->file('file'), $r->source_name, $r->user()), 201);
+        return response()->json($this->service->create($r->file('file'), $r->source_name, $r->user(), $r->input('kind', 'register')), 201);
     }
 
     public function show(ImportBatch $batch)
@@ -53,8 +56,10 @@ class ImportController extends Controller
 
         return $batch->toArray() + [
             'progress' => $batch->total_rows ? round($batch->processed_rows / $batch->total_rows * 100) : 0,
-            'claimed' => $batch->students()->where('record_status', '!=', 'unclaimed')->count(),
-            'can_rollback' => $batch->status === 'committed' && ! $batch->students()->where('record_status', '!=', 'unclaimed')->exists(),
+            'claimed' => $batch->kind === 'secondary' ? 0 : $batch->students()->where('record_status', '!=', 'unclaimed')->count(),
+            'can_rollback' => $batch->status === 'committed' && ($batch->kind === 'secondary'
+                ? ! \App\Models\SecondaryPupil::where('import_batch_id', $batch->id)->where(fn ($q) => $q->where('status', '!=', 'nominated')->orWhereHas('payments')->orWhereHas('screening'))->exists()
+                : ! $batch->students()->where('record_status', '!=', 'unclaimed')->exists()),
             'queue' => in_array($batch->status, ['staging', 'committing'], true) ? $this->queueState() : null,
         ];
     }
@@ -92,7 +97,7 @@ class ImportController extends Controller
             'save_as' => 'nullable|string|max:120',
         ]);
         $map = array_filter($data['column_map'], fn ($v) => $v !== null && $v !== '' && in_array($v, $batch->headers, true));
-        $unknown = array_diff(array_keys($map), array_keys(config('bsguss.import_fields')));
+        $unknown = array_diff(array_keys($map), array_keys(ImportService::fieldsFor($batch->kind)));
         if ($unknown) {
             throw ValidationException::withMessages(['column_map' => 'Unknown fields: '.implode(', ', $unknown)]);
         }

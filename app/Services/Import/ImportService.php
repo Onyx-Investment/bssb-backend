@@ -23,7 +23,19 @@ use Illuminate\Validation\ValidationException;
 
 class ImportService
 {
-    public function create(UploadedFile $file, string $sourceName, User $user): ImportBatch
+    public const KINDS = ['register' => 'Register (tertiary)', 'secondary' => 'Secondary school students'];
+
+    public static function fieldsFor(string $kind): array
+    {
+        return config($kind === 'secondary' ? 'bsguss.secondary_import_fields' : 'bsguss.import_fields');
+    }
+
+    private function validator(ImportBatch $batch): RowValidator|SecondaryRowValidator
+    {
+        return $batch->kind === 'secondary' ? new SecondaryRowValidator : new RowValidator;
+    }
+
+    public function create(UploadedFile $file, string $sourceName, User $user, string $kind = 'register'): ImportBatch
     {
         $path = $file->storeAs('imports', now()->format('Ymd_His').'_'.uniqid().'.'.strtolower($file->getClientOriginalExtension()), 'local');
         $headers = SpreadsheetReader::headers(Storage::disk('local')->path($path));
@@ -32,11 +44,12 @@ class ImportService
         }
 
         $batch = ImportBatch::create([
+            'kind' => $kind,
             'source_name' => $sourceName,
             'original_filename' => $file->getClientOriginalName(),
             'file_path' => $path,
             'headers' => $headers,
-            'column_map' => SpreadsheetReader::suggestMapping($headers),
+            'column_map' => SpreadsheetReader::suggestMapping($headers, $kind === 'secondary' ? SecondaryRowValidator::SYNONYMS : null),
             'status' => 'uploaded',
             'uploaded_by' => $user->id,
         ]);
@@ -47,7 +60,7 @@ class ImportService
 
     public function start(ImportBatch $batch, array $columnMap): void
     {
-        $missing = collect(config('bsguss.import_fields'))
+        $missing = collect(self::fieldsFor($batch->kind))
             ->filter(fn ($f) => $f['required'] ?? false)->keys()
             ->reject(fn ($k) => isset($columnMap[$k]) || (in_array($k, ['surname', 'first_name']) && isset($columnMap['full_name'])));
         if ($missing->isNotEmpty()) {
@@ -100,7 +113,7 @@ class ImportService
 
     public function validateRange(ImportBatch $batch, int $fromId, int $toId): void
     {
-        $validator = new RowValidator;
+        $validator = $this->validator($batch);
         $rows = $batch->rows()->whereBetween('id', [$fromId, $toId])->get();
         foreach ($rows as $row) {
             $r = $validator->validate($row->raw, $batch->column_map);
@@ -115,10 +128,13 @@ class ImportService
         $seen = ['jamb' => [], 'nin' => [], 'ssce' => [], 'person' => []];
         $batch->rows()->whereIn('status', ['valid', 'warning'])->orderBy('row_number')
             ->select(['id', 'row_number', 'normalised', 'warnings', 'status'])
-            ->chunkById(2000, function ($rows) use (&$seen) {
+            ->chunkById(2000, function ($rows) use (&$seen, $batch) {
                 foreach ($rows as $row) {
                     $n = $row->normalised;
-                    $keys = array_filter([
+                    $keys = $batch->kind === 'secondary' ? array_filter([
+                        'person' => ($n['surname'] ?? '').'|'.($n['first_name'] ?? '').'|'.($n['school_name'] ?? '').'|'.($n['class_level'] ?? ''),
+                        'nin' => $n['admission_number'] ? ($n['school_name'] ?? '').'|'.$n['admission_number'] : null,
+                    ]) : array_filter([
                         'jamb' => $n['jamb_reg_no'] ?? null,
                         'nin' => $n['nin'] ?? null,
                         'ssce' => isset($n['ssce_exam_number']) ? ($n['ssce_body'] ?? '').$n['ssce_exam_number'] : null,
@@ -164,7 +180,7 @@ class ImportService
     public function fixRow(ImportRow $row, array $rawChanges): ImportRow
     {
         $raw = array_merge($row->raw, $rawChanges);
-        $r = (new RowValidator)->validate($raw, $row->batch->column_map);
+        $r = $this->validator($row->batch)->validate($raw, $row->batch->column_map);
         $row->update(['raw' => $raw] + $r);
         $this->recount($row->batch);
         Audit::log('import.row_fixed', $row, ['changes' => array_keys($rawChanges)]);
@@ -186,7 +202,7 @@ class ImportService
         if ($batch->status !== 'validated' || ! $batch->commit_requested_by) {
             throw ValidationException::withMessages(['status' => 'This batch has no pending commit request.']);
         }
-        if ($batch->commit_requested_by === $approver->id && ! $approver->hasRole('super_admin')) {
+        if ($batch->commit_requested_by === $approver->id && ! $approver->canApproveOwn()) {
             throw ValidationException::withMessages(['status' => 'A different person must approve the commit.']);
         }
         $batch->update(['status' => 'committing', 'committed_by' => $approver->id]);
@@ -208,11 +224,12 @@ class ImportService
      */
     public function commitSlice(ImportBatch $batch, int $limit = 2000): int
     {
-        $pending = fn () => $batch->rows()->whereIn('status', ['valid', 'warning'])->where('excluded', false)->whereNull('student_id');
+        $pending = fn () => $batch->rows()->whereIn('status', ['valid', 'warning'])->where('excluded', false)
+            ->whereNull($batch->kind === 'secondary' ? 'secondary_pupil_id' : 'student_id');
         $rows = $pending()->orderBy('id')->limit($limit)->get();
 
         foreach ($rows->chunk(500) as $chunk) {
-            DB::transaction(fn () => $this->commitRows($batch, $chunk));
+            DB::transaction(fn () => $batch->kind === 'secondary' ? $this->commitSecondaryRows($batch, $chunk) : $this->commitRows($batch, $chunk));
         }
 
         $batch->update(['committed_rows' => $batch->rows()->where('status', 'committed')->count()]);
@@ -294,10 +311,53 @@ class ImportService
         }
     }
 
+    /**
+     * Secondary school students: each row becomes a student waiting for screening and approval,
+     * enrolled in the name of the officer who asked for the commit. Schools not yet on the list are added.
+     */
+    private function commitSecondaryRows(ImportBatch $batch, $rows): void
+    {
+        $programme = \App\Models\ScholarshipProgramme::active('secondary')
+            ?? throw ValidationException::withMessages(['status' => 'There is no active secondary school programme.']);
+        foreach ($rows as $row) {
+            $n = $row->normalised;
+            $schoolId = $n['school_id'] ?: \App\Models\SecondarySchool::firstOrCreate(
+                ['name' => $n['school_name'], 'lga_id' => $n['school_lga_id']], ['ownership' => 'public', 'created_by' => $batch->commit_requested_by]
+            )->id;
+            $pupil = \App\Models\SecondaryPupil::create([
+                'reference' => sprintf('%s-SEC/%d/%06d', config('bsguss.reference_prefix'), $programme->year, \App\Support\ReferenceGenerator::next("secondary:{$programme->year}")),
+                'scholarship_programme_id' => $programme->id,
+                'import_batch_id' => $batch->id,
+                'secondary_school_id' => $schoolId,
+                'status' => 'nominated',
+                'nominated_by' => $batch->commit_requested_by ?? $batch->uploaded_by,
+            ] + array_intersect_key($n, array_flip(['class_level', 'admission_number', 'surname', 'first_name', 'other_names', 'gender', 'date_of_birth', 'lga_id', 'ward_name',
+                'community', 'address', 'guardian_name', 'guardian_relationship', 'guardian_phone', 'guardian_occupation', 'household_size', 'household_income',
+                'indigence_reasons', 'indigence_note', 'annual_fee', 'pay_to'])));
+            $row->update(['status' => 'committed', 'secondary_pupil_id' => $pupil->id]);
+        }
+    }
+
     public function rollback(ImportBatch $batch, User $user): int
     {
         if ($batch->status !== 'committed') {
             throw ValidationException::withMessages(['status' => 'Only committed batches can be rolled back.']);
+        }
+        if ($batch->kind === 'secondary') {
+            $pupils = \App\Models\SecondaryPupil::where('import_batch_id', $batch->id);
+            if ((clone $pupils)->where(fn ($q) => $q->where('status', '!=', 'nominated')->orWhereHas('payments')->orWhereHas('screening'))->exists()) {
+                throw ValidationException::withMessages(['status' => 'Some students from this upload have been screened, approved or paid. Withdraw single students instead.']);
+            }
+            $count = 0;
+            DB::transaction(function () use ($batch, $user, $pupils, &$count) {
+                $count = (clone $pupils)->count();
+                $batch->rows()->where('status', 'committed')->update(['status' => 'warning', 'secondary_pupil_id' => null]);
+                (clone $pupils)->get()->each->delete();
+                $batch->update(['status' => 'rolled_back', 'rolled_back_by' => $user->id, 'rolled_back_at' => now(), 'committed_rows' => 0]);
+            });
+            Audit::log('import.rolled_back', $batch, ['secondary_students_removed' => $count]);
+
+            return $count;
         }
         if ($batch->students()->where('record_status', '!=', 'unclaimed')->exists()) {
             throw ValidationException::withMessages(['status' => 'Some records in this batch have been claimed. Archive single records instead.']);

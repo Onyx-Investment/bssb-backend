@@ -8,11 +8,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class PaymentRound extends Model
 {
-    protected $fillable = ['scholarship_programme_id', 'name', 'amount_mode', 'flat_amount', 'category_amounts', 'status', 'created_by'];
+    protected $fillable = ['scholarship_programme_id', 'name', 'amount_mode', 'flat_amount', 'category_amounts', 'allowance_amount', 'pay_to', 'status', 'created_by'];
 
     protected function casts(): array
     {
-        return ['category_amounts' => 'array', 'flat_amount' => 'float'];
+        return ['category_amounts' => 'array', 'flat_amount' => 'float', 'allowance_amount' => 'float'];
     }
 
     public function programme(): BelongsTo
@@ -35,13 +35,17 @@ class PaymentRound extends Model
         return $this->belongsTo(User::class, 'created_by');
     }
 
-    /** The amount for one student under this round's amount mode (per-student rounds start at 0 until set). */
-    public function amountFor(?string $category): float
+    /**
+     * The amount for one beneficiary under this round's amount mode.
+     * Category: institution type for tertiary students, junior/senior for secondary pupils.
+     * Per-student mode: 0 until set for tertiary; the pupil's recorded school fee for secondary.
+     */
+    public function amountFor(?string $category, ?float $ownFee = null): float
     {
         return match ($this->amount_mode) {
             'flat' => (float) $this->flat_amount,
             'by_category' => (float) ($this->category_amounts[$category ?? ''] ?? 0),
-            default => 0.0,
+            default => (float) ($ownFee ?? 0),
         };
     }
 }

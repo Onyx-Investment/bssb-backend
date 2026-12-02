@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ImportBatch extends Model
 {
-    protected $fillable = ['source_name', 'original_filename', 'file_path', 'headers', 'column_map', 'status', 'total_rows', 'processed_rows', 'valid_rows', 'warning_rows', 'error_rows', 'duplicate_rows', 'committed_rows', 'failure_message', 'uploaded_by', 'commit_requested_by', 'committed_by', 'committed_at', 'rolled_back_by', 'rolled_back_at'];
+    protected $fillable = ['kind', 'source_name', 'original_filename', 'file_path', 'headers', 'column_map', 'status', 'total_rows', 'processed_rows', 'valid_rows', 'warning_rows', 'error_rows', 'duplicate_rows', 'committed_rows', 'failure_message', 'uploaded_by', 'commit_requested_by', 'committed_by', 'committed_at', 'rolled_back_by', 'rolled_back_at'];
 
     protected $hidden = ['file_path'];
 

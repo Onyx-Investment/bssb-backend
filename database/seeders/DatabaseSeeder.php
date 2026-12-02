@@ -25,6 +25,7 @@ class DatabaseSeeder extends Seeder
         $this->roles();
         $this->geography();
         $programme = $this->programme();
+        $this->secondaryProgramme();
         $this->documentTypes($programme);
         app(\App\Services\InstitutionCatalogue::class)->sync();
         \App\Services\InstitutionCatalogue::syncWards();
@@ -72,7 +73,7 @@ class DatabaseSeeder extends Seeder
     private function programme(): ScholarshipProgramme
     {
         return ScholarshipProgramme::firstOrCreate(['code' => 'BSGUSS-2027'], [
-            'name' => 'Bauchi State Government University Scholarship Scheme 2027',
+            'name' => 'Bauchi State Government Tertiary Scholarship Scheme 2027',
             'year' => 2027,
             'session' => '2026/2027',
             'opens_at' => now(),
@@ -80,6 +81,18 @@ class DatabaseSeeder extends Seeder
             'is_active' => true,
             'eligibility_rules' => EligibilityService::defaultRules(),
         ]);
+    }
+
+    /** Governor's scholarship for secondary school pupils from indigent homes. Officers enrol pupils; no online application. */
+    private function secondaryProgramme(): ScholarshipProgramme
+    {
+        return tap(ScholarshipProgramme::firstOrCreate(['code' => 'BSGSS-2027'], [
+            'name' => 'Governor\'s Secondary School Scholarship 2027',
+            'level' => 'secondary',
+            'year' => 2027,
+            'session' => '2026/2027',
+            'is_active' => true,
+        ]), fn ($p) => $p->level === 'secondary' || $p->update(['level' => 'secondary']));
     }
 
     private function documentTypes(ScholarshipProgramme $p): void

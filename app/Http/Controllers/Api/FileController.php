@@ -49,4 +49,14 @@ class FileController extends Controller
     {
         return $this->stream($kind === 'stamp' ? $signatory->stamp_path : $signatory->specimen_signature_path, $kind.'.png');
     }
+
+    public function pupilDocument(\App\Models\SecondaryPupilDocument $document)
+    {
+        return $this->stream($document->path, $document->original_name);
+    }
+
+    public function secondaryScreening(\App\Models\SecondaryPupil $pupil)
+    {
+        return $this->stream($pupil->screening?->photo_path, 'screening.jpg');
+    }
 }

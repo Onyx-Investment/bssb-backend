@@ -104,6 +104,13 @@ class SelectionService
                 'ssce_points' => $r['merit']['ssce_points'],
                 'bonus' => $r['merit']['bonus'],
                 'score' => $r['merit']['score'],
+                // For the score breakdown.
+                'breakdown' => [
+                    'jamb_weight' => $r['merit']['jamb_weight'], 'ssce_weight' => $r['merit']['ssce_weight'],
+                    'best_five' => collect($r['merit']['best_five'])->map(fn ($g, $subject) => ['subject' => ucwords(mb_strtolower($subject)), 'grade' => $g, 'points' => MeritScore::GRADE_POINTS[$g]])->values(),
+                    'ssce_raw' => $r['merit']['ssce_raw'],
+                    'bonus_points' => $r['merit']['bonus_points'],
+                ],
                 'outcome' => $a->status === 'awarded' ? 'awarded' : ($i !== false && isset($chosen[$i]) ? 'selected' : 'reserve'),
                 'reason' => $a->status === 'awarded' ? 'Already awarded' : ($i !== false ? ($reason[$i] ?? null) : null),
             ];
@@ -160,7 +167,8 @@ class SelectionService
         if ($selected->isEmpty()) {
             throw ValidationException::withMessages(['selection' => 'There is no confirmed selection waiting for approval.']);
         }
-        if ($selected->contains(fn ($a) => $a->selected_by === $by->id)) {
+        $own = $selected->contains(fn ($a) => $a->selected_by === $by->id);
+        if ($own && ! $by->canApproveOwn()) {
             throw ValidationException::withMessages(['selection' => 'You confirmed this selection, so another senior officer must approve the awards.']);
         }
         DB::transaction(function () use ($selected, $by) {
@@ -169,7 +177,7 @@ class SelectionService
                 $a->transition('awarded', 'Award approved', $by);
             }
         });
-        Audit::log('selection.awards_approved', $programme, ['count' => $selected->count()]);
+        Audit::log('selection.awards_approved', $programme, ['count' => $selected->count()] + ($own ? ['self_approved' => true] : []));
 
         return $selected->count();
     }

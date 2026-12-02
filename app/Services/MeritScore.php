@@ -73,6 +73,9 @@ class MeritScore
             'bonus_points' => round($bonusPoints, 2),
             'bonus' => $bonus,
             'best_five' => $five,
+            'ssce_raw' => $ssce,
+            'jamb_weight' => $jw,
+            'ssce_weight' => $sw,
         ];
     }
 }

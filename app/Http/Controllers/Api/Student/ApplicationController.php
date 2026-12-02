@@ -2,6 +2,11 @@
 
 namespace App\Http\Controllers\Api\Student;
 
+use App\Rules\ExamNumber;
+use App\Rules\JambRegNo;
+use App\Rules\NigerianPhone;
+use App\Rules\PersonName;
+use App\Rules\PlaceName;
 use App\Http\Controllers\Controller;
 use App\Models\AdmissionRecord;
 use App\Models\Application;
@@ -99,32 +104,66 @@ class ApplicationController extends Controller
                 'qr_token' => $appointment->qr_token,
             ] : null,
             'biometrics' => $s->enrolment?->only(['status', 'enrolled_at']),
+            'bank' => $s->bankAccount?->summary(),
+            'bank_editable' => $this->bankEditable($app),
         ];
+    }
+
+    /** The account can be added or changed while the application is open, or until the officer verifies the Bank account check. */
+    protected function bankEditable(Application $app): bool
+    {
+        if ($app->isEditable()) {
+            return true;
+        }
+        $check = $app->checks->firstWhere('type', 'bank');
+
+        return in_array($app->status, ['submitted', 'under_verification', 'needs_correction', 'verified', 'eligible', 'ineligible', 'selected', 'reserve', 'awarded'], true)
+            && $check?->status !== 'verified';
+    }
+
+    public function saveBank(Request $r)
+    {
+        $s = $this->student($r);
+        $app = $this->draft($r, $s)->load('checks');
+        if (! $this->bankEditable($app)) {
+            throw ValidationException::withMessages(['bank' => 'Your bank account has been verified. Ask the Board if it needs to change.']);
+        }
+        $data = $r->validate(['bank_code' => 'required|string|max:20', 'account_number' => 'required|string|max:20']);
+        $acc = app(\App\Services\Banking\BankAccountService::class)->saveForStudent($s, $data, $this->officer($r));
+        if ($app->isEditable()) {
+            $app->markStep('bank');
+        }
+        if (in_array($acc->name_check, ['mismatch', 'partial'], true)) {
+            // Saved, but the officer will look closely at it.
+            return $this->show($r) + ['bank_warning' => "The bank says this account belongs to {$acc->resolved_name}. Use an account in your own name, or the payment may be refused."];
+        }
+
+        return $this->show($r);
     }
 
     public function savePersonal(Request $r)
     {
         [$s, $app] = $this->editable($r);
         $data = $r->validate([
-            'surname' => 'required|string|max:80',
-            'first_name' => 'required|string|max:80',
-            'other_names' => 'nullable|string|max:120',
+            'surname' => ['required', 'string', 'max:80', new PersonName],
+            'first_name' => ['required', 'string', 'max:80', new PersonName],
+            'other_names' => ['nullable', 'string', 'max:120', new PersonName],
             'date_of_birth' => 'required|date|before:-12 years|after:-40 years',
             'gender' => 'required|in:male,female',
             'nin' => 'nullable|digits:11',
             'email' => 'nullable|email|max:120',
             'lga_id' => 'required|exists:lgas,id',
             'ward_id' => 'nullable|exists:wards,id',
-            'ward_name' => 'nullable|string|max:120',
-            'community' => 'required|string|max:120',
+            'ward_name' => ['nullable', 'string', 'max:120', new PlaceName],
+            'community' => ['required', 'string', 'max:120', new PlaceName],
             'residential_address' => 'required|string|max:500',
-            'school_name' => 'nullable|string|max:200',
+            'school_name' => ['nullable', 'string', 'max:200', new PlaceName],
             'school_graduation_year' => 'nullable|integer|min:2000|max:'.(date('Y') + 1),
-            'guardian.name' => 'required|string|max:120',
+            'guardian.name' => ['required', 'string', 'max:120', new PersonName],
             'guardian.relationship' => 'required|in:father,mother,guardian,sibling,other',
-            'guardian.phone' => 'required|string',
+            'guardian.phone' => ['required', new NigerianPhone],
             'guardian.email' => 'nullable|email',
-            'guardian.occupation' => 'nullable|string|max:120',
+            'guardian.occupation' => ['nullable', 'string', 'max:120', new PlaceName],
             'guardian.address' => 'nullable|string|max:500',
         ]);
         $lgaHasWards = Ward::where('lga_id', $data['lga_id'])->exists();
@@ -184,7 +223,7 @@ class ApplicationController extends Controller
     {
         [$s, $app] = $this->editable($r);
         $data = $r->validate([
-            'jamb.reg_no' => 'required|string|max:20',
+            'jamb.reg_no' => ['required', new JambRegNo],
             'jamb.exam_year' => 'required|integer|min:2015|max:'.(date('Y') + 1),
             'jamb.score' => 'required|integer|min:0|max:400',
             'jamb.subjects' => 'nullable|array|max:4',
@@ -197,7 +236,7 @@ class ApplicationController extends Controller
             'ssce' => 'required|array|min:1|max:2',
             'ssce.*.exam_body' => 'required|in:WAEC,NECO,NABTEB',
             'ssce.*.exam_year' => 'required|integer|min:2015|max:'.(date('Y') + 1),
-            'ssce.*.exam_number' => 'required|string|max:30',
+            'ssce.*.exam_number' => ['required', new ExamNumber],
             'ssce.*.exam_type' => 'required|in:internal,external',
             'ssce.*.subjects' => 'required|array|min:5|max:10',
             'ssce.*.subjects.*.subject' => 'required|string|max:60',
@@ -242,11 +281,11 @@ class ApplicationController extends Controller
             'institution_id' => ['required', $this->openInstitution()],
             'course_id' => ['nullable', Rule::exists('courses', 'id')->where('approved', true)],
             'course_name' => 'nullable|string|max:200',
-            'admission_session' => 'required|string|max:20',
+            'admission_session' => ['required', 'regex:/^\d{4}\/\d{4}$/'],
             'admission_type' => 'required|in:UTME,DE,other',
-            'jamb_admission_number' => 'nullable|string|max:30',
+            'jamb_admission_number' => ['nullable', 'string', 'max:30', 'regex:/^[A-Za-z0-9\/\-]+$/'],
             'acceptance_status' => 'required|in:accepted,pending',
-        ]);
+        ], ['admission_session.regex' => 'Write the session as two years with a slash, for example 2026/2027.', 'jamb_admission_number.regex' => 'The admission number can only contain letters, digits, / and -.']);
         // Pick from the approved courses where the Board has listed them; otherwise type the course in.
         $listed = Course::where('institution_id', $data['institution_id'])->where('approved', true)->exists();
         if ($listed) {

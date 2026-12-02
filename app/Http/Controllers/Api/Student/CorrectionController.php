@@ -10,50 +10,69 @@ use App\Models\Document;
 use App\Models\DocumentType;
 use App\Services\DocumentService;
 use App\Support\Audit;
+use App\Support\CorrectionFields;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 class CorrectionController extends Controller
 {
-    public const FIELDS = ['surname', 'first_name', 'other_names', 'date_of_birth', 'gender', 'lga_id', 'nin', 'phone', 'jamb_reg_no'];
+    public const FIELDS = CorrectionFields::FIELDS;
 
     public function index(Request $r)
     {
         return $r->user()->student->corrections()->latest()->get(['id', 'field', 'old_value', 'new_value', 'reason', 'status', 'review_note', 'created_at']);
     }
 
-    /** A request to change a value that came from the imported register. */
+    /**
+     * A request to change values that came from the imported register or can no longer be edited.
+     * One field (field + new_value) or several at once (changes: [{field, new_value}, …]) sharing one reason and one supporting document.
+     * Each change is reviewed on its own.
+     */
     public function store(Request $r, DocumentService $docs)
     {
         $s = $r->user()->student;
+        $r->whenMissing('changes', fn () => $r->merge(['changes' => [['field' => $r->field, 'new_value' => $r->new_value]]]));
+        $changes = is_array($r->changes) ? array_values($r->changes) : [];
+        $r->merge(['changes' => $changes]);
         $data = $r->validate([
-            'field' => 'required|in:'.implode(',', self::FIELDS),
-            'new_value' => 'required|string|max:200',
-            'reason' => 'required|string|max:1000',
+            'changes' => 'required|array|min:1|max:9',
+            'changes.*.field' => 'required|distinct|in:'.implode(',', CorrectionFields::FIELDS),
+            'reason' => 'required|string|min:10|max:1000',
             'evidence' => 'nullable|file|max:2048|mimes:pdf,jpg,jpeg,png',
-        ]);
-        if ($s->corrections()->where('field', $data['field'])->whereIn('status', ['pending', 'awaiting_supervisor'])->exists()) {
-            throw ValidationException::withMessages(['field' => 'You already have a pending request for this field.']);
+        ] + CorrectionFields::changeRules($changes), [
+            'changes.*.field.distinct' => 'Each detail can only appear once in a request.',
+            'reason.min' => 'Explain the reason in a few words.',
+        ], CorrectionFields::attributes($changes));
+
+        foreach ($data['changes'] as $i => $c) {
+            if ($s->corrections()->where('field', $c['field'])->whereIn('status', ['pending', 'awaiting_supervisor'])->exists()) {
+                throw ValidationException::withMessages(["changes.$i.field" => 'You already have a pending request for '.mb_strtolower(CorrectionFields::LABELS[$c['field']]).'.']);
+            }
         }
-        $old = $data['field'] === 'jamb_reg_no' ? $s->jambRecords()->value('reg_no')
-            : ($data['field'] === 'lga_id' ? $s->lga?->name : ($data['field'] === 'nin' ? $s->nin_masked : (string) $s->{$data['field']}));
 
         $evidenceId = null;
         if ($r->hasFile('evidence')) {
             $type = DocumentType::firstOrCreate(['code' => 'CORRECTION_EVIDENCE', 'scholarship_programme_id' => null], ['name' => 'Correction evidence', 'required' => false, 'active' => false]);
             $evidenceId = $docs->store($s, $type, $r->file('evidence'), [], null)->id;
         }
-        $req = CorrectionRequest::create([
-            'student_id' => $s->id,
-            'field' => $data['field'],
-            'old_value' => $old,
-            'new_value' => $data['new_value'],
-            'reason' => $data['reason'],
-            'evidence_document_id' => $evidenceId,
-        ]);
-        Audit::log('correction.requested', $req, ['field' => $data['field']]);
+        $created = DB::transaction(fn () => collect($data['changes'])->map(function ($c) use ($s, $data, $evidenceId) {
+            $old = $c['field'] === 'jamb_reg_no' ? $s->jambRecords()->value('reg_no')
+                : ($c['field'] === 'lga_id' ? $s->lga?->name : ($c['field'] === 'nin' ? $s->nin_masked : (string) $s->{$c['field']}));
+            $req = CorrectionRequest::create([
+                'student_id' => $s->id,
+                'field' => $c['field'],
+                'old_value' => $old,
+                'new_value' => CorrectionFields::normalise($c['field'], (string) $c['new_value']),
+                'reason' => $data['reason'],
+                'evidence_document_id' => $evidenceId,
+            ]);
+            Audit::log('correction.requested', $req, ['field' => $c['field']]);
 
-        return response()->json($req, 201);
+            return $req;
+        }));
+
+        return response()->json(['requests' => $created, 'count' => $created->count()], 201);
     }
 
     public function appeal(Request $r)

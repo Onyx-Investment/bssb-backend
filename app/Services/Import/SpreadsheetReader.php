@@ -50,9 +50,9 @@ class SpreadsheetReader
     }
 
     /** Suggests a column map by fuzzy matching header names to system fields. */
-    public static function suggestMapping(array $headers): array
+    public static function suggestMapping(array $headers, ?array $custom = null): array
     {
-        $synonyms = [
+        $synonyms = $custom ?? [
             'surname' => ['surname', 'last name', 'lastname', 'family name'],
             'first_name' => ['first name', 'firstname', 'given name', 'forename'],
             'other_names' => ['other names', 'middle name', 'othername', 'other name', 'middlename'],

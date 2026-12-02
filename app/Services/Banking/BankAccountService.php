@@ -1,0 +1,102 @@
+<?php
+
+namespace App\Services\Banking;
+
+use App\Models\Student;
+use App\Models\StudentBankAccount;
+use App\Models\User;
+use App\Support\Audit;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Saves a student's bank account after checking it with Paystack.
+ * A number the bank does not recognise is refused. A name that does not match the student is saved but flagged,
+ * and the verification officer decides on the Bank account check.
+ */
+class BankAccountService
+{
+    public function __construct(private Paystack $paystack, private BankDirectory $banks) {}
+
+    /** @return array{account_name: ?string, name_check: string, message: ?string} */
+    public function lookup(string $number, string $bankCode, array $names): array
+    {
+        $number = self::normalise($number);
+        $res = $this->paystack->resolve($number, $bankCode);
+        if ($res['status'] === 'invalid') {
+            throw ValidationException::withMessages(['account_number' => $res['message']]);
+        }
+        if ($res['status'] === 'unavailable') {
+            return ['account_name' => null, 'name_check' => 'unconfirmed', 'message' => $res['message']];
+        }
+
+        return ['account_name' => $res['account_name'], 'name_check' => NameMatch::check($res['account_name'], $names), 'message' => null];
+    }
+
+    public static function normalise(string $number): string
+    {
+        $number = preg_replace('/\D/', '', $number);
+        if (strlen($number) !== 10) {
+            throw ValidationException::withMessages(['account_number' => 'A NUBAN account number has 10 digits.']);
+        }
+
+        return $number;
+    }
+
+    /**
+     * Saves an account onto a school or a pupil's guardian (HasBankAccount owners).
+     * $unique: refuse an account already used by another row of the same table (schools); guardians may share one across siblings.
+     */
+    public function saveForOwner(\Illuminate\Database\Eloquent\Model $owner, array $data, array $names, bool $unique, ?User $by): array
+    {
+        $number = self::normalise($data['account_number']);
+        $bankName = $this->banks->name($data['bank_code']);
+        if (! $bankName) {
+            throw ValidationException::withMessages(['bank_code' => 'Choose the bank from the list.']);
+        }
+        $hash = StudentBankAccount::hashNumber($number);
+        if ($unique && $owner->newQuery()->where('account_number_hash', $hash)->whereKeyNot($owner->getKey())->exists()) {
+            throw ValidationException::withMessages(['account_number' => 'This account is already recorded for another school.']);
+        }
+        $check = $this->lookup($number, $data['bank_code'], $names);
+        $owner->fill([
+            'bank_code' => $data['bank_code'], 'bank_name' => $bankName, 'account_number' => $number, 'account_last4' => substr($number, -4),
+            'account_number_hash' => $hash, 'account_name' => mb_strtoupper(trim($check['account_name'] ?? ($data['account_name'] ?? ''))),
+            'resolved_name' => $check['account_name'], 'name_check' => $check['name_check'], 'account_checked_at' => now(),
+        ])->save();
+        Audit::log('bank_account.saved', $owner, ['bank' => $bankName, 'last4' => substr($number, -4), 'name_check' => $check['name_check']]);
+
+        return $owner->bankSummary() + ['message' => $check['message']];
+    }
+
+    public function saveForStudent(Student $student, array $data, ?User $by): StudentBankAccount
+    {
+        $number = self::normalise($data['account_number']);
+        $bankName = $this->banks->name($data['bank_code']);
+        if (! $bankName) {
+            throw ValidationException::withMessages(['bank_code' => 'Choose the bank from the list.']);
+        }
+        $hash = StudentBankAccount::hashNumber($number);
+        $other = StudentBankAccount::where('account_number_hash', $hash)->where('student_id', '!=', $student->id)->first();
+        if ($other) {
+            throw ValidationException::withMessages(['account_number' => 'This account is already used by another student. Each student needs an account in their own name.']);
+        }
+        $check = $this->lookup($number, $data['bank_code'], [$student->surname, $student->first_name, $student->other_names]);
+
+        $acc = StudentBankAccount::updateOrCreate(['student_id' => $student->id], [
+            'bank_code' => $data['bank_code'],
+            'bank_name' => $bankName,
+            'account_number' => $number,
+            'account_last4' => substr($number, -4),
+            'account_number_hash' => $hash,
+            // The bank's own name wins over what was typed.
+            'account_name' => mb_strtoupper(trim($check['account_name'] ?? ($data['account_name'] ?? ''))) ?: mb_strtoupper($student->full_name),
+            'resolved_name' => $check['account_name'],
+            'name_check' => $check['name_check'],
+            'checked_at' => now(),
+            'captured_by' => $by?->id,
+        ]);
+        Audit::log('bank_account.saved', $student, ['bank' => $acc->bank_name, 'last4' => $acc->account_last4, 'name_check' => $acc->name_check, 'by' => $by ? 'staff' : 'student']);
+
+        return $acc;
+    }
+}

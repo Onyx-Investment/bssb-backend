@@ -24,7 +24,7 @@ class AppointmentController extends Controller
         ]);
         $submitted = Application::where('student_id', $s->id)->whereNotIn('status', ['draft'])->exists();
         if (! $submitted) {
-            throw ValidationException::withMessages(['status' => 'Submit your application before booking a biometric appointment.']);
+            throw ValidationException::withMessages(['status' => 'Submit your application before booking your screening.']);
         }
         if (in_array(optional($s->enrolment)->status, ['enrolled', 'enrolled_with_exception'], true)) {
             throw ValidationException::withMessages(['status' => 'Your biometrics are already captured.']);
@@ -54,6 +54,6 @@ class AppointmentController extends Controller
     {
         $r->user()->student->appointments()->where('status', 'booked')->update(['status' => 'cancelled']);
 
-        return ['message' => 'Appointment cancelled'];
+        return ['message' => 'Screening booking cancelled'];
     }
 }

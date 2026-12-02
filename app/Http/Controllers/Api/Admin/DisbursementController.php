@@ -34,7 +34,7 @@ class DisbursementController extends Controller
         if (! $res['checked']) {
             return ['checked' => false, 'message' => 'Fingerprint matching is not available right now. Search for the student instead.', 'students' => []];
         }
-        $ids = collect($res['matches'])->pluck('student_id');
+        $ids = collect($res['matches'])->pluck('student_id')->reject(fn ($id) => \App\Services\SecondaryScreeningService::isSecondarySubject((int) $id))->values();
         $students = $this->awarded()->whereIn('id', $ids)->with('lga:id,name')->get()
             ->sortBy(fn ($s) => $ids->search($s->id))->values()
             ->map(fn ($s) => $this->row($s) + ['score' => collect($res['matches'])->firstWhere('student_id', $s->id)['score'] ?? null]);
@@ -82,15 +82,15 @@ class DisbursementController extends Controller
                 'id' => $p->id, 'round' => $p->round->name, 'round_status' => $p->round->status, 'amount' => $p->amount, 'status' => $p->status,
                 'verification_method' => $p->verification_method, 'verified_by' => $p->verifier?->name, 'verified_at' => $p->verified_at, 'paid_at' => $p->paid_at, 'note' => $p->note,
             ]),
-            'banks' => collect(config('banks'))->map(fn ($name, $code) => ['code' => (string) $code, 'name' => $name])->sortBy('name')->values(),
+            'banks' => app(\App\Services\Banking\BankDirectory::class)->options(),
         ];
     }
 
     public function saveBank(Request $r, Student $student)
     {
-        $data = $r->validate(['bank_code' => 'required|in:'.implode(',', array_keys(config('banks'))), 'account_number' => 'required|string', 'account_name' => 'required|string|max:150']);
+        $data = $r->validate(['bank_code' => 'required|string|max:20', 'account_number' => 'required|string|max:20']);
 
-        return $this->finance->saveBankAccount($student, $data, $r->user())->summary();
+        return app(\App\Services\Banking\BankAccountService::class)->saveForStudent($student, $data, $r->user())->summary();
     }
 
     /**

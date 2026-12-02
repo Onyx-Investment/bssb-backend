@@ -81,6 +81,9 @@ class EnrolmentService
         });
 
         $dedup = $this->matcher->enrolAndSearch($student->id, $captured->map(fn ($c) => $c['template'])->all());
+        // Secondary school students share the gallery under a high subject id; they are not tertiary duplicates.
+        $dedup['secondary_matches'] = array_values(array_filter($dedup['matches'], fn ($m) => \App\Services\SecondaryScreeningService::isSecondarySubject((int) $m['student_id'])));
+        $dedup['matches'] = array_values(array_filter($dedup['matches'], fn ($m) => ! \App\Services\SecondaryScreeningService::isSecondarySubject((int) $m['student_id'])));
         foreach ($dedup['matches'] as $m) {
             $this->duplicates->flag($student->id, $m['student_id'], 'fingerprint', $m['score'], "Matched on {$m['finger']}");
         }

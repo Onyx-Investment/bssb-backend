@@ -72,6 +72,8 @@ class ApplicationJourneyTest extends TestCase
 
     private function livePhoto(string $token): void
     {
+        // Optional liveness challenge (FACE_LIVENESS=true); off by default, when the webcam photo is taken at screening.
+        config(['bsguss.face.liveness' => true]);
         $session = $this->withToken($token)->postJson('/api/v1/student/face/session')->assertOk()->json();
         $this->assertCount(2, $session['challenge']);
         // Failing the challenge is rejected
@@ -124,6 +126,23 @@ class ApplicationJourneyTest extends TestCase
         foreach (['identity', 'indigene', 'jamb', 'ssce'] as $type) {
             $this->putJson("/api/v1/admin/cases/{$app->id}/checks/{$type}", ['status' => 'verified'])->assertOk();
         }
+
+        // Bank account: cannot be verified before there is one. The student adds it after submitting; Paystack confirms the name.
+        $this->putJson("/api/v1/admin/cases/{$app->id}/checks/bank", ['status' => 'verified'])->assertUnprocessable();
+        config(['services.paystack.secret' => 'sk_test_x']);
+        $st = $app->student;
+        \Illuminate\Support\Facades\Http::fake([
+            '*/bank/resolve?account_number=0000000000*' => \Illuminate\Support\Facades\Http::response(['status' => false, 'message' => 'Could not resolve account name'], 422),
+            '*/bank/resolve*' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => ['account_name' => strtoupper("{$st->first_name} {$st->surname}"), 'account_number' => '0690000031']]),
+            '*/bank*' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => [['name' => 'Access Bank', 'code' => '044', 'active' => true]], 'meta' => ['next' => null]]),
+        ]);
+        $this->app['auth']->forgetGuards();
+        $this->withToken($token)->putJson('/api/v1/student/application/bank', ['bank_code' => '044', 'account_number' => '0000000000'])->assertUnprocessable(); // bank does not know it
+        $this->withToken($token)->putJson('/api/v1/student/application/bank', ['bank_code' => '044', 'account_number' => '0690000031'])->assertOk()
+            ->assertJsonPath('bank.name_check', 'matched')->assertJsonPath('bank.account_masked', '******0031');
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('verifier@bsguss.local')->getJson("/api/v1/admin/cases/{$app->id}")->assertJsonPath('bank.name_check', 'matched');
+        $this->putJson("/api/v1/admin/cases/{$app->id}/checks/bank", ['status' => 'verified'])->assertOk();
         $this->putJson("/api/v1/admin/cases/{$app->id}/checks/admission", ['status' => 'needs_correction'])->assertUnprocessable(); // reason required
         $this->putJson("/api/v1/admin/cases/{$app->id}/checks/admission", ['status' => 'needs_correction', 'reason' => 'Admission letter is blurred'])->assertOk();
         $this->assertSame('needs_correction', $app->fresh()->status);

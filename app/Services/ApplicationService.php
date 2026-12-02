@@ -20,7 +20,7 @@ class ApplicationService
 
     public static function activeProgramme(): ScholarshipProgramme
     {
-        $p = ScholarshipProgramme::where('is_active', true)->latest('year')->first();
+        $p = ScholarshipProgramme::active('tertiary');
         if (! $p) {
             throw ValidationException::withMessages(['programme' => 'No scholarship programme is open at the moment.']);
         }
@@ -100,9 +100,7 @@ class ApplicationService
                 $missing[] = ['step' => 'documents', 'item' => $t->name];
             }
         }
-        if (! $s->currentFace('application')->exists()) {
-            $missing[] = ['step' => 'photo', 'item' => 'Live photo'];
-        }
+        // No live photo here: the biometric officer takes it with a webcam at screening, with the fingerprints.
         if ($s->age !== null && $s->age < 18 && ! $s->consents()->whereNotNull('otp_verified_at')->exists()) {
             $missing[] = ['step' => 'consent', 'item' => 'Guardian consent'];
         }

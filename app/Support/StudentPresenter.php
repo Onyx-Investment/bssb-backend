@@ -93,7 +93,7 @@ class StudentPresenter
         foreach (['application', 'centre'] as $ctx) {
             if ($f = $s->currentFace($ctx)->first()) {
                 Audit::access('face_capture', $f->id);
-                $photos[] = ['kind' => $ctx === 'application' ? 'Online live photo' : 'Centre live photo', 'url' => $sign('files.face', ['capture' => $f->id])]
+                $photos[] = ['kind' => $ctx === 'application' ? 'Earlier online photo' : 'Live photo (screening)', 'url' => $sign('files.face', ['capture' => $f->id])]
                     + $f->only(['id', 'liveness_passed', 'liveness_score', 'match_passport_score', 'match_legacy_score', 'match_reference_score', 'match_band', 'created_at', 'client_signals']);
             }
         }

@@ -21,10 +21,11 @@ class SendClaimInvitations implements ShouldQueue
 
     public function handle(SmsService $sms): void
     {
+        $scheme = \App\Support\Branding::get('short_name');
         $url = preg_replace('#^https?://#', '', config('bsguss.student_portal_url'));
         Student::whereIn('id', $this->studentIds)->where('record_status', 'unclaimed')->whereNotNull('phone')
-            ->each(function (Student $s) use ($sms, $url) {
-                $sms->send($s->phone, "Dear {$s->first_name}, you are on the Bauchi State scholarship register. Visit {$url} and choose 'I am on the register' to activate your record.", 'claim_invite');
+            ->each(function (Student $s) use ($sms, $url, $scheme) {
+                $sms->send($s->phone, "Dear {$s->first_name}, you are on the {$scheme} register. Visit {$url} and choose 'I am on the register' to activate your record.", 'claim_invite');
             });
     }
 }

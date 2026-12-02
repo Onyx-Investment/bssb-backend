@@ -83,5 +83,10 @@ class DemoSeeder extends Seeder
                 StaffScope::firstOrCreate(['user_id' => $u->id, 'verification_centre_id' => $id]);
             }
         }
+
+        // A few demo secondary schools (Secondary → Schools). Replace with the real list.
+        foreach ([['Government Day Secondary School, Demo', 'Bauchi'], ['Government Girls Secondary School, Demo', 'Misau'], ['Community Secondary School, Demo', 'Toro']] as [$name, $lga]) {
+            \App\Models\SecondarySchool::firstOrCreate(['name' => $name], ['lga_id' => Lga::where('name', $lga)->value('id') ?? Lga::value('id'), 'ownership' => str_starts_with($name, 'Community') ? 'community' : 'public']);
+        }
     }
 }

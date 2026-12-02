@@ -2,6 +2,11 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Rules\ExamNumber;
+use App\Rules\JambRegNo;
+use App\Rules\NigerianPhone;
+use App\Rules\PersonName;
+use App\Rules\PlaceName;
 use App\Http\Controllers\Controller;
 use App\Models\JambRecord;
 use App\Models\Student;
@@ -31,7 +36,7 @@ class AuthController extends Controller
     /** Step 1 of registration: send OTP. Redirects to claim if the JAMB number is already on the register. */
     public function registerStart(Request $r)
     {
-        $r->validate(['phone' => 'required|string', 'jamb_reg_no' => 'nullable|string|max:20']);
+        $r->validate(['phone' => ['required', new NigerianPhone], 'jamb_reg_no' => ['nullable', new JambRegNo]]);
         $phone = $this->phone($r);
 
         if ($jamb = Normalizer::examNumber($r->jamb_reg_no)) {
@@ -54,11 +59,11 @@ class AuthController extends Controller
     public function register(Request $r)
     {
         $data = $r->validate([
-            'phone' => 'required|string',
+            'phone' => ['required', new NigerianPhone],
             'code' => 'required|digits:6',
-            'surname' => 'required|string|max:80',
-            'first_name' => 'required|string|max:80',
-            'other_names' => 'nullable|string|max:120',
+            'surname' => ['required', 'string', 'max:80', new PersonName],
+            'first_name' => ['required', 'string', 'max:80', new PersonName],
+            'other_names' => ['nullable', 'string', 'max:120', new PersonName],
             'email' => 'nullable|email|max:120|unique:users,email',
             'password' => ['required', 'confirmed', Password::min(8)->letters()->numbers()],
         ]);

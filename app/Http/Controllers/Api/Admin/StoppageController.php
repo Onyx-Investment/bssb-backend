@@ -1,0 +1,185 @@
+<?php
+
+namespace App\Http\Controllers\Api\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Application;
+use App\Models\Payment;
+use App\Models\SecondaryPupil;
+use App\Services\GraduationService;
+use App\Support\Audit;
+use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Graduation and payment stoppages: when each award ends, who is in their final session,
+ * who finishes next session, and who has already finished. Officers can set a final session by hand.
+ */
+class StoppageController extends Controller
+{
+    public const STANDINGS = [
+        'final' => 'Final session: payments stop after this session',
+        'next' => 'Final session is next session',
+        'stopped' => 'Finished: no longer paid',
+        'unknown' => 'Final session not known',
+        'continuing' => 'Continuing',
+    ];
+
+    public function index(Request $r)
+    {
+        $level = $r->query('level') === 'secondary' ? 'secondary' : 'tertiary';
+        $session = GraduationService::currentSession($level);
+        $rows = $level === 'secondary' ? $this->secondaryRows($session) : $this->tertiaryRows($session);
+
+        $counts = $rows->countBy('standing')->all() + array_fill_keys(array_keys(self::STANDINGS), 0);
+        $filtered = $rows
+            ->when($r->standing, fn ($c) => $c->where('standing', $r->standing))
+            ->when($r->lga, fn ($c) => $c->where('lga', $r->lga))
+            ->when($r->q, fn ($c) => $c->filter(fn ($x) => str_contains(mb_strtolower($x['name'].' '.$x['reference'].' '.$x['institution']), mb_strtolower($r->q))))
+            ->sortBy(fn ($x) => sprintf('%d|%s|%s', $x['final_start'] ?? 9999, $x['lga'], $x['name']))->values();
+
+        if ($r->query('format') === 'csv') {
+            Audit::log('stoppages.exported', null, ['level' => $level, 'count' => $filtered->count()]);
+
+            return $this->csv($filtered, $level);
+        }
+
+        $page = max(1, (int) $r->query('page', 1));
+        $paged = new LengthAwarePaginator($filtered->forPage($page, 50)->values(), $filtered->count(), 50, $page);
+
+        return [
+            'level' => $level,
+            'session' => $session,
+            'next_session' => ($s = GraduationService::start($session)) !== null ? GraduationService::name($s + 1) : null,
+            'counts' => $counts,
+            'lgas' => $rows->pluck('lga')->filter()->unique()->sort()->values(),
+            'standings' => self::STANDINGS,
+            'rows' => $paged,
+        ];
+    }
+
+    private function tertiaryRows(?string $session): Collection
+    {
+        return Application::where('status', 'awarded')
+            ->with(['student:id,surname,first_name,other_names,lga_id', 'student.lga:id,name', 'student.scholarshipAdmission.course:id,name,duration_years',
+                'student.scholarshipAdmission.institution:id,name,acronym,category', 'programme:id,session', 'finalSetter:id,name'])
+            ->orderByDesc('id')->get()->unique('student_id')
+            ->map(function (Application $a) use ($session) {
+                $g = GraduationService::forApplication($a);
+                $adm = $a->student?->scholarshipAdmission;
+
+                return [
+                    'kind' => 'tertiary', 'id' => $a->id, 'student_id' => $a->student_id,
+                    'name' => $a->student?->full_name ?? '', 'reference' => $a->reference ?? '', 'lga' => $a->student?->lga?->name ?? '',
+                    'institution' => $adm?->institution?->acronym ?: ($adm?->institution?->name ?? ''),
+                    'course' => $adm?->course?->name ?? $adm?->department,
+                    'entry' => trim(($g['entry_session'] ?? '—').' · '.($g['entry_type'] === 'DE' ? 'Direct entry' : 'UTME')),
+                    'years' => $g['years'],
+                    'set_by' => $a->finalSetter?->name, 'set_at' => $a->final_session_set_at,
+                ] + $g + ['standing' => GraduationService::standing($g['final_start'], $session)];
+            })->values();
+    }
+
+    private function secondaryRows(?string $session): Collection
+    {
+        return SecondaryPupil::where('status', 'approved')->with(['lga:id,name', 'school:id,name', 'programme:id,session', 'finalSetter:id,name'])->get()
+            ->map(function (SecondaryPupil $p) use ($session) {
+                $g = GraduationService::forPupil($p);
+
+                return [
+                    'kind' => 'secondary', 'id' => $p->id, 'student_id' => $p->id,
+                    'name' => $p->full_name, 'reference' => $p->reference ?? '', 'lga' => $p->lga?->name ?? '',
+                    'institution' => $p->school?->name ?? '',
+                    'course' => ($now = GraduationService::classIn($p, $session)) ? "{$now} this session" : 'Past SS3',
+                    'entry' => $p->class_level.' in '.($g['entry_session'] ?? '—'),
+                    'years' => null,
+                    'set_by' => $p->finalSetter?->name, 'set_at' => $p->final_session_set_at,
+                ] + $g + ['standing' => GraduationService::standing($g['final_start'], $session)];
+            })->values();
+    }
+
+    /** Set (or clear, to go back to the worked-out session) the final session of an award. */
+    public function setTertiary(Request $r, Application $application)
+    {
+        abort_unless($application->status === 'awarded', 422, 'Only an awarded student has a final session.');
+        $data = $this->validated($r);
+        $before = GraduationService::forApplication($application)['final_session'];
+        $application->update($this->changes($data, $r));
+        $after = GraduationService::forApplication($application->fresh());
+        $held = $this->holdLaterPayments(Payment::where('application_id', $application->id)->orWhere(fn ($q) => $q->where('student_id', $application->student_id)->whereNull('secondary_pupil_id')), $after['final_start'], $after['final_session']);
+        Audit::log('stoppages.final_session_set', $application, ['from' => $before, 'to' => $after['final_session'], 'note' => $data['note'] ?? null, 'held' => $held]);
+
+        return ['final_session' => $after['final_session'], 'held' => $held];
+    }
+
+    public function setSecondary(Request $r, SecondaryPupil $pupil)
+    {
+        abort_unless($pupil->status === 'approved', 422, 'Only an approved student has a final session.');
+        $data = $this->validated($r);
+        $before = GraduationService::forPupil($pupil)['final_session'];
+        $pupil->update($this->changes($data, $r));
+        $after = GraduationService::forPupil($pupil->fresh());
+        $held = $this->holdLaterPayments(Payment::where('secondary_pupil_id', $pupil->id), $after['final_start'], $after['final_session']);
+        Audit::log('stoppages.final_session_set', $pupil, ['from' => $before, 'to' => $after['final_session'], 'note' => $data['note'] ?? null, 'held' => $held]);
+
+        return ['final_session' => $after['final_session'], 'held' => $held];
+    }
+
+    private function validated(Request $r): array
+    {
+        return $r->validate([
+            'final_session' => ['nullable', 'regex:/^\d{4}\/\d{4}$/', function ($attr, $v, $fail) {
+                if ($v && (int) substr($v, 5) !== (int) substr($v, 0, 4) + 1) {
+                    $fail('The two years of a session follow each other, for example 2027/2028.');
+                }
+            }],
+            'note' => 'required_with:final_session|nullable|string|min:5|max:500',
+        ], ['final_session.regex' => 'Write the session as two years with a slash, for example 2027/2028.', 'note.required_with' => 'Say why (for example: repeated 300 level, extra year approved by the institution).']);
+    }
+
+    private function changes(array $data, Request $r): array
+    {
+        $set = ! empty($data['final_session']);
+
+        return [
+            'final_session' => $set ? $data['final_session'] : null,
+            'final_session_note' => $set ? $data['note'] : null,
+            'final_session_set_by' => $set ? $r->user()->id : null,
+            'final_session_set_at' => $set ? now() : null,
+        ];
+    }
+
+    /** Payments not yet in a bank schedule, in rounds after the final session, are put on hold. */
+    private function holdLaterPayments($query, ?int $finalStart, ?string $finalSession): int
+    {
+        if ($finalStart === null) {
+            return 0;
+        }
+        $held = 0;
+        DB::transaction(function () use ($query, $finalStart, $finalSession, &$held) {
+            $query->whereIn('status', ['pending', 'verified'])->whereNull('payment_schedule_id')->with('round.programme:id,session')->get()
+                ->each(function (Payment $p) use ($finalStart, $finalSession, &$held) {
+                    if (! GraduationService::payableIn($finalStart, $p->round?->programme?->session)) {
+                        $p->update(['status' => 'held', 'note' => "Award ended: final session {$finalSession}."]);
+                        $held++;
+                    }
+                });
+        });
+
+        return $held;
+    }
+
+    private function csv(Collection $rows, string $level)
+    {
+        $out = fopen('php://temp', 'r+');
+        fputcsv($out, ['Name', 'Reference', 'LGA', $level === 'secondary' ? 'School' : 'Institution', $level === 'secondary' ? 'Class' : 'Course', $level === 'secondary' ? 'Class recorded' : 'Entry', 'Final session', 'How it was found', 'Standing', 'Note']);
+        foreach ($rows as $x) {
+            fputcsv($out, [$x['name'], $x['reference'], $x['lga'], $x['institution'], $x['course'], $x['entry'], $x['final_session'] ?? 'Not known', $x['basis'], self::STANDINGS[$x['standing']], $x['note']]);
+        }
+        rewind($out);
+
+        return response(stream_get_contents($out), 200, ['Content-Type' => 'text/csv', 'Content-Disposition' => 'attachment; filename="payment-stoppages-'.$level.'.csv"']);
+    }
+}

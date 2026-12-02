@@ -35,4 +35,11 @@ return [
         ],
     ],
 
+    // Bank account-name checks. Leave the key empty to skip the check (accounts are then marked "not confirmed").
+    'paystack' => [
+        'secret' => env('PAYSTACK_SECRET_KEY'),
+        'public' => env('PAYSTACK_PUBLIC_KEY'),
+        'url' => env('PAYSTACK_URL', 'https://api.paystack.co'),
+    ],
+
 ];

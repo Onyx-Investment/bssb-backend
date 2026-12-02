@@ -18,6 +18,7 @@ class Application extends Model
     protected $fillable = [
         'student_id', 'scholarship_programme_id', 'reference', 'status', 'channel', 'assisted_by', 'completed_steps', 'declarations',
         'eligibility_result', 'score', 'assigned_officer_id', 'submitted_at', 'verified_at',
+        'final_session', 'final_session_note', 'final_session_set_by', 'final_session_set_at',
     ];
 
     protected function casts(): array
@@ -28,12 +29,14 @@ class Application extends Model
             'eligibility_result' => 'array',
             'submitted_at' => 'datetime',
             'verified_at' => 'datetime',
+            'final_session_set_at' => 'datetime',
             'score' => 'float',
         ];
     }
 
     public function student(): BelongsTo { return $this->belongsTo(Student::class); }
     public function programme(): BelongsTo { return $this->belongsTo(ScholarshipProgramme::class, 'scholarship_programme_id'); }
+    public function finalSetter(): BelongsTo { return $this->belongsTo(User::class, 'final_session_set_by'); }
     public function assignedOfficer(): BelongsTo { return $this->belongsTo(User::class, 'assigned_officer_id'); }
     public function assistedBy(): BelongsTo { return $this->belongsTo(User::class, 'assisted_by'); }
     public function checks(): HasMany { return $this->hasMany(VerificationCheck::class); }

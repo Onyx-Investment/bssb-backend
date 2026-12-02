@@ -6,7 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\CorrectionRequest;
 use App\Models\Lga;
 use App\Models\Student;
-use App\Http\Controllers\Api\Student\CorrectionController as StudentCorrections;
+use App\Support\CorrectionFields;
 use App\Support\Audit;
 use App\Support\Normalizer;
 use Illuminate\Http\Request;
@@ -25,6 +25,7 @@ class CorrectionController extends Controller
                 'student_name' => $c->student->full_name,
                 'requested_by' => $c->requestedBy?->name,
                 'own_request' => $c->requested_by_user_id === $r->user()->id,
+                'can_decide_own' => $r->user()->canApproveOwn(),
                 'evidence_url' => $c->evidence ? tap($c->evidence->signedUrl(), fn () => Audit::access('document', $c->evidence_document_id)) : null,
             ]);
     }
@@ -37,8 +38,12 @@ class CorrectionController extends Controller
             throw ValidationException::withMessages(['decision' => 'This request has already been decided.']);
         }
         // A change an officer asked for must be approved (or declined) by a different officer.
-        if ($correction->requested_by_user_id && $correction->requested_by_user_id === $user->id) {
+        $own = $correction->requested_by_user_id && $correction->requested_by_user_id === $user->id;
+        if ($own && ! $user->canApproveOwn()) {
             throw ValidationException::withMessages(['decision' => 'You asked for this change, so another administrator must approve it.']);
+        }
+        if ($own) {
+            Audit::log('correction.self_decided', $correction, ['decision' => $data['decision']]);
         }
         if ($data['decision'] === 'decline') {
             $correction->update(['status' => 'declined', 'review_note' => $data['note'] ?? null, 'reviewed_by' => $user->id, 'reviewed_at' => now()]);
@@ -86,12 +91,13 @@ class CorrectionController extends Controller
         abort_if($lgas !== null && ! in_array($student->lga_id, $lgas), 403, 'This student is outside your LGA.');
         // One field (field + new_value) or several at once (changes: [{field, new_value}, …]) with one reason.
         $r->whenMissing('changes', fn () => $r->merge(['changes' => [['field' => $r->field, 'new_value' => $r->new_value]]]));
+        $changes = is_array($r->changes) ? array_values($r->changes) : [];
+        $r->merge(['changes' => $changes]);
         $data = $r->validate([
             'changes' => 'required|array|min:1|max:9',
-            'changes.*.field' => 'required|distinct|in:'.implode(',', StudentCorrections::FIELDS),
-            'changes.*.new_value' => 'required|string|max:200',
+            'changes.*.field' => 'required|distinct|in:'.implode(',', CorrectionFields::FIELDS),
             'reason' => 'required|string|max:1000',
-        ], ['changes.*.field.distinct' => 'Each field can only be changed once per request.']);
+        ] + CorrectionFields::changeRules($changes), ['changes.*.field.distinct' => 'Each field can only be changed once per request.'], CorrectionFields::attributes($changes));
         foreach ($data['changes'] as $i => $c) {
             if ($student->corrections()->where('field', $c['field'])->whereIn('status', ['pending', 'awaiting_supervisor'])->exists()) {
                 throw ValidationException::withMessages(["changes.$i.field" => 'There is already a pending change for '.str_replace('_', ' ', $c['field']).'.']);
@@ -105,7 +111,7 @@ class CorrectionController extends Controller
                 'requested_by_user_id' => $r->user()->id,
                 'field' => $c['field'],
                 'old_value' => $old,
-                'new_value' => $c['new_value'],
+                'new_value' => CorrectionFields::normalise($c['field'], (string) $c['new_value']),
                 'reason' => $data['reason'],
             ]);
             Audit::log('correction.requested_by_officer', $req, ['field' => $c['field']]);

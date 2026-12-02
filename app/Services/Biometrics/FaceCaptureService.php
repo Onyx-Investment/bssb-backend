@@ -21,7 +21,7 @@ class FaceCaptureService
         if (FaceSession::where('student_id', $student->id)->where('created_at', '>', now()->subHour())->count() >= $limit) {
             throw ValidationException::withMessages(['face' => 'Too many attempts. Please wait an hour and try again.']);
         }
-        $actions = collect(config('bsguss.face.challenge_actions'))->shuffle()->take(config('bsguss.face.challenge_length'))->values()->all();
+        $actions = self::challenge();
 
         return FaceSession::create([
             'student_id' => $student->id,
@@ -53,9 +53,7 @@ class FaceCaptureService
         $disk = Storage::disk('local');
         $analysis = $this->matcher->analyse($disk->path($imagePath), array_map(fn ($p) => $disk->path($p), $framePaths), $session->challenge);
 
-        $clientOk = empty(array_diff($session->challenge, $signals['completed'] ?? [])) && (($signals['faces'] ?? 1) === 1);
-        // Both the browser challenge and (when deployed) the server liveness model must agree.
-        $livenessPassed = $analysis['passed'] === null ? $clientOk : ($analysis['passed'] && $clientOk);
+        $livenessPassed = self::livenessResult($session->challenge ?? [], $signals, $analysis['passed']);
 
         $scores = [
             'match_passport_score' => $student->passport_photo_path && $disk->exists($student->passport_photo_path)
@@ -94,10 +92,30 @@ class FaceCaptureService
         return $capture;
     }
 
-    /** pass = auto-pass, review = officer review, flag = possible impersonation, unavailable = no scores yet. */
-    public function band(array $scores, bool $livenessPassed): string
+    /** The liveness actions for a new capture: none when liveness is switched off (plain webcam photo). */
+    public static function challenge(): array
     {
-        if (! $livenessPassed) {
+        return config('bsguss.face.liveness')
+            ? collect(config('bsguss.face.challenge_actions'))->shuffle()->take(config('bsguss.face.challenge_length'))->values()->all()
+            : [];
+    }
+
+    /** True or false when a challenge was set; null (not checked) for a plain photo. */
+    public static function livenessResult(array $challenge, array $signals, ?bool $serverPassed): ?bool
+    {
+        if (! $challenge) {
+            return null;
+        }
+        $clientOk = empty(array_diff($challenge, $signals['completed'] ?? [])) && (($signals['faces'] ?? 1) === 1);
+
+        // Both the browser challenge and (when deployed) the server liveness model must agree.
+        return $serverPassed === null ? $clientOk : ($serverPassed && $clientOk);
+    }
+
+    /** pass = auto-pass, review = officer review, flag = possible impersonation, unavailable = no scores yet. */
+    public function band(array $scores, ?bool $livenessPassed): string
+    {
+        if ($livenessPassed === false) {
             return 'flag';
         }
         $vals = array_filter($scores, fn ($v) => $v !== null);

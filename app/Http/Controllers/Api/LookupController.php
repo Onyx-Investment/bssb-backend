@@ -15,9 +15,20 @@ use Illuminate\Http\Request;
 
 class LookupController extends Controller
 {
+    public function banks(\App\Services\Banking\BankDirectory $banks)
+    {
+        return $banks->options();
+    }
+
+    /** The software's name, for both portals (public: the login pages show it). */
+    public function branding()
+    {
+        return response()->json(\App\Support\Branding::all())->header('Cache-Control', 'public, max-age=60');
+    }
+
     public function programme()
     {
-        $p = ScholarshipProgramme::where('is_active', true)->latest('year')->first();
+        $p = ScholarshipProgramme::active('tertiary');
 
         return [
             'programme' => $p?->only(['id', 'name', 'code', 'year', 'session', 'opens_at', 'closes_at']),

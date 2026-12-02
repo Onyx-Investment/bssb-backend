@@ -101,10 +101,21 @@ class SelectionFinanceTest extends TestCase
         $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/disbursement/payments/{$p1->id}/verify", ['method' => 'manual', 'note' => 'Face matched photo; school ID seen'])
             ->assertOk()->assertJsonPath('status', 'verified');
 
+        // Printable list of verified students, before the bank schedule.
+        $print = $this->asStaff('finance@bsguss.local')->getJson("/api/v1/admin/finance/rounds/{$round['id']}/print")->assertOk()
+            ->assertJsonPath('scope', 'verified')->assertJsonPath('count', 1)->json();
+        $this->assertSame($p1->id, $print['rows'][0]['id']);
+        $this->assertSame((float) $print['rows'][0]['amount'], (float) $print['total']);
+        $this->assertNotEmpty($print['rows'][0]['account_number']);
+        $this->asStaff('verifier@bsguss.local')->getJson("/api/v1/admin/finance/rounds/{$round['id']}/print")->assertForbidden();
+
         // Schedule: prepared by finance, approved by someone else, downloaded, then marked paid.
         $schedule = $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/finance/rounds/{$round['id']}/schedule")->assertCreated()->json();
         $this->assertSame(1, $schedule['count']);
         $this->asStaff('finance@bsguss.local')->getJson("/api/v1/admin/finance/schedules/{$schedule['id']}/download")->assertStatus(422);
+        $this->asStaff('finance@bsguss.local')->getJson("/api/v1/admin/finance/rounds/{$round['id']}/print")->assertJsonPath('count', 0); // now in the schedule
+        $this->asStaff('finance@bsguss.local')->getJson("/api/v1/admin/finance/rounds/{$round['id']}/print?schedule_id={$schedule['id']}")->assertOk()
+            ->assertJsonPath('scope', 'schedule')->assertJsonPath('count', 1)->assertJsonPath('schedule.status', 'prepared');
         $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/finance/schedules/{$schedule['id']}/approve")->assertForbidden();
         $this->asStaff('supervisor@bsguss.local')->postJson("/api/v1/admin/finance/schedules/{$schedule['id']}/approve")->assertOk();
 
