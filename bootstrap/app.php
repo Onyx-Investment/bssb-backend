@@ -18,6 +18,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role' => \Spatie\Permission\Middleware\RoleMiddleware::class,
             'permission' => \Spatie\Permission\Middleware\PermissionMiddleware::class,
             'student' => \App\Http\Middleware\EnsureStudent::class,
+            'portal.fee' => \App\Http\Middleware\EnsurePortalFeePaid::class,
             'staff' => \App\Http\Middleware\EnsureStaff::class,
         ]);
     })

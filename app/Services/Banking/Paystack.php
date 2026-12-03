@@ -205,4 +205,38 @@ class Paystack
 
         return $secret && $signature && hash_equals(hash_hmac('sha512', $body, $secret), $signature);
     }
+
+    // ----- Collecting payments (Paystack Checkout) -----
+
+    /** @return array{ok: bool, authorization_url?: string, message?: string} */
+    public function initializeTransaction(array $body): array
+    {
+        try {
+            $res = $this->client()->post('/transaction/initialize', $body);
+        } catch (Throwable $e) {
+            return ['ok' => false, 'message' => 'Paystack could not be reached.'];
+        }
+        if ($res->successful() && $res->json('status')) {
+            return ['ok' => true, 'authorization_url' => $res->json('data.authorization_url')];
+        }
+
+        return ['ok' => false, 'message' => $res->json('message') ?? "Paystack answered {$res->status()}."];
+    }
+
+    /** @return array{status: string, amount: int, currency: string, channel: ?string, paid_at: ?string, gateway_response: ?string}|null  null when Paystack cannot be reached */
+    public function verifyTransaction(string $reference): ?array
+    {
+        try {
+            $res = $this->client()->get('/transaction/verify/'.rawurlencode($reference));
+        } catch (Throwable $e) {
+            return null;
+        }
+        if (! $res->successful() || ! $res->json('status')) {
+            return $res->status() === 400 || $res->status() === 404 ? ['status' => 'abandoned', 'amount' => 0, 'currency' => 'NGN', 'channel' => null, 'paid_at' => null, 'gateway_response' => $res->json('message')] : null;
+        }
+        $d = $res->json('data');
+
+        return ['status' => $d['status'] ?? 'pending', 'amount' => (int) ($d['amount'] ?? 0), 'currency' => $d['currency'] ?? 'NGN', 'channel' => $d['channel'] ?? null,
+            'paid_at' => $d['paid_at'] ?? null, 'gateway_response' => $d['gateway_response'] ?? null];
+    }
 }

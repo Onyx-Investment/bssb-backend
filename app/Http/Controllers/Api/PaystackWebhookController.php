@@ -24,7 +24,13 @@ class PaystackWebhookController extends Controller
             return response()->json(['message' => 'Invalid signature'], 401);
         }
         $payload = json_decode($body, true) ?: [];
-        $transfers->handleEvent((string) ($payload['event'] ?? ''), (array) ($payload['data'] ?? []));
+        $event = (string) ($payload['event'] ?? '');
+        $data = (array) ($payload['data'] ?? []);
+        if ($event === 'charge.success' && str_starts_with((string) ($data['reference'] ?? ''), 'bsgfee-')) {
+            app(\App\Services\PortalFeeService::class)->handleCharge($data);
+        } else {
+            $transfers->handleEvent($event, $data);
+        }
 
         return response()->json(['ok' => true]);
     }

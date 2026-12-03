@@ -252,6 +252,7 @@ class SettingsController extends Controller
                 'held_last_7_days' => \App\Models\SmsLog::where('status', 'disabled')->where('created_at', '>=', now()->subDays(7))->count(),
                 'sent_last_7_days' => \App\Models\SmsLog::whereIn('status', ['sent', 'logged'])->where('created_at', '>=', now()->subDays(7))->count(),
             ],
+            'portal_fee' => \App\Services\PortalFeeService::settings(),
             'paystack' => [
                 'transfers_enabled' => \App\Support\Integrations::transfersEnabled(),
                 'webhook_url' => url('/api/v1/webhooks/paystack'),

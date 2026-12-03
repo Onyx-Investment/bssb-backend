@@ -28,7 +28,7 @@ class DatabaseSeeder extends Seeder
         $this->secondaryProgramme();
         $this->documentTypes($programme);
         app(\App\Services\InstitutionCatalogue::class)->sync();
-        \App\Services\InstitutionCatalogue::syncWards();
+        $this->call(WardSeeder::class);
         $this->superAdmin();
     }
 

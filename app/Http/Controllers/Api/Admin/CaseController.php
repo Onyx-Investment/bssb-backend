@@ -8,6 +8,7 @@ use App\Models\Document;
 use App\Models\FaceCapture;
 use App\Models\User;
 use App\Services\ApplicationService;
+use App\Services\DocumentCheckService;
 use App\Services\DocumentService;
 use App\Services\DuplicateService;
 use App\Support\Audit;
@@ -20,7 +21,7 @@ use Illuminate\Validation\ValidationException;
 /** Verification queue and the case view officers work in. */
 class CaseController extends Controller
 {
-    public function __construct(private ApplicationService $apps, private DocumentService $docs, private DuplicateService $dups) {}
+    public function __construct(private ApplicationService $apps, private DocumentService $docs, private DuplicateService $dups, private DocumentCheckService $links) {}
 
     public function index(Request $r)
     {
@@ -91,10 +92,17 @@ class CaseController extends Controller
                 'appeals' => $application->appeals,
                 'accept_blockers' => $this->apps->acceptBlockers($application),
             ],
-            'checks' => collect(config('bsguss.checks'))->map(function ($label, $type) use ($application) {
+            'checks' => collect(config('bsguss.checks'))->map(function ($label, $type) use ($application, $r) {
                 $c = $application->checks->firstWhere('type', $type);
 
-                return ['type' => $type, 'label' => $label, 'status' => $c->status ?? 'pending', 'reason' => $c->reason ?? null, 'officer' => $c?->officer?->name, 'decided_at' => $c->decided_at ?? null];
+                return [
+                    'type' => $type, 'label' => $label, 'status' => $c->status ?? 'pending', 'reason' => $c->reason ?? null, 'officer' => $c?->officer?->name, 'decided_at' => $c->decided_at ?? null,
+                    'can_decide' => DocumentCheckService::canDecide($r->user(), $type),
+                    // The documents this check is made of (accepting them all verifies the check).
+                    'documents' => $this->links->documentsFor($application, $type)->map(fn ($d) => [
+                        'id' => $d['document']?->id, 'name' => $d['name'], 'required' => $d['required'], 'status' => $d['document']->status ?? 'missing',
+                    ])->all(),
+                ];
             })->values(),
             'profile' => StudentPresenter::profile($s),
             'legacy_extra' => $s->legacy_extra,
@@ -130,8 +138,7 @@ class CaseController extends Controller
             'status' => 'required|in:verified,rejected,needs_correction,pending',
             'reason' => 'nullable|string|max:1000',
         ]);
-        $roles = ['indigene' => ['indigene_officer', 'verification_officer', 'supervisor', 'super_admin'], 'biometrics' => ['biometric_officer', 'supervisor', 'super_admin']];
-        abort_unless($r->user()->hasAnyRole($roles[$type] ?? ['verification_officer', 'indigene_officer', 'supervisor', 'super_admin']), 403, 'Your role cannot decide this check.');
+        abort_unless(DocumentCheckService::canDecide($r->user(), $type), 403, 'Your role cannot decide this check.');
         if ($type === 'bank' && $data['status'] === 'verified') {
             $acc = $application->student->bankAccount;
             if (! $acc) {
@@ -141,13 +148,18 @@ class CaseController extends Controller
                 throw ValidationException::withMessages(['reason' => 'The bank name does not match the student. Give a reason to verify it anyway.']);
             }
         }
+        $accepted = 0;
+        if ($data['status'] === 'verified') {
+            // Verifying a check also accepts its documents nobody has reviewed yet.
+            $accepted = $this->links->beforeCheckVerified($application, $type, $r->user());
+        }
         if ($data['status'] === 'pending') {
             $this->apps->setCheckSystem($application, $type, 'pending', $data['reason'] ?? null, $r->user());
         } else {
             $this->apps->setCheck($application, $type, $data['status'], $data['reason'] ?? null, $r->user());
         }
 
-        return $this->show($r, $application->fresh());
+        return $this->show($r, $application->fresh()) + ['accepted_documents' => $accepted];
     }
 
     public function reviewDocument(Request $r, Document $document)
@@ -157,7 +169,14 @@ class CaseController extends Controller
         $document->update(['status' => $data['status'], 'review_reason' => $data['reason'] ?? null, 'reviewed_by' => $r->user()->id, 'reviewed_at' => now()]);
         Audit::log('document.'.$data['status'], $document, ['reason' => $data['reason'] ?? null]);
 
-        return $document;
+        // Keep the document's verification check in step (only if this officer may decide it).
+        $link = $this->links->afterDocumentReview($document->fresh(['type', 'student', 'application']), $r->user());
+        $app = $document->application ?? $document->student->latestApplication;
+        if (! $app) {
+            return ['document' => $document, 'link' => $link];
+        }
+
+        return $this->show($r, $app->fresh()) + ['document' => $document->fresh(), 'link' => $link];
     }
 
     public function reviewFace(Request $r, FaceCapture $capture)

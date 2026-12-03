@@ -23,6 +23,10 @@ class InstitutionCatalogue
         }
 
         $existing = Institution::all();
+        // Exact names first: two records can share a normalised name (e.g. "Federal University, Kashere"
+        // and a hand-added "Federal University Kashere"); the exact one must win, or the other would be
+        // renamed onto it and break the unique name.
+        $byName = $existing->keyBy('name');
         $byKey = $existing->keyBy(fn ($i) => Normalizer::key($i->name));
         $byAcronym = $existing->filter(fn ($i) => $i->acronym)->keyBy(fn ($i) => $i->category.'|'.strtoupper($i->acronym));
         // Old names in the database that the catalogue now lists under a new name.
@@ -33,16 +37,21 @@ class InstitutionCatalogue
         }
 
         $created = $updated = 0;
-        DB::transaction(function () use ($data, $byKey, $byAcronym, &$created, &$updated) {
+        DB::transaction(function () use ($data, $byName, $byKey, $byAcronym, &$created, &$updated) {
             foreach (['university', 'polytechnic', 'college_of_education'] as $category) {
                 foreach ($data[$category] ?? [] as $ownership => $rows) {
                     foreach ($rows as $row) {
                         [$name, $state] = $row;
                         $acronym = $row[2] ?? null;
-                        $match = $byKey->get(Normalizer::key($name))
+                        $match = $byName->get($name)
+                            ?? $byKey->get(Normalizer::key($name))
                             ?? ($acronym ? $byAcronym->get($category.'|'.strtoupper($acronym)) : null)
                             ?? $byKey->get(Normalizer::key(strtok($name, ',')));
                         $attrs = ['name' => $name, 'type' => $ownership, 'category' => $category, 'state' => $state];
+                        // Never rename a record onto a name another record already has.
+                        if ($match && $match->name !== $name && ($owner = $byName->get($name)) && $owner->id !== $match->id) {
+                            $match = $owner;
+                        }
                         if ($match) {
                             $match->fill($attrs + ['acronym' => $match->acronym ?: $acronym]);
                             if ($match->isDirty()) {
@@ -50,9 +59,11 @@ class InstitutionCatalogue
                                 $updated++;
                             }
                             $byKey->put(Normalizer::key($name), $match);
+                            $byName->put($name, $match);
                         } else {
                             $new = Institution::create($attrs + ['acronym' => $acronym, 'approved' => true]);
                             $byKey->put(Normalizer::key($name), $new);
+                            $byName->put($name, $new);
                             $created++;
                         }
                     }

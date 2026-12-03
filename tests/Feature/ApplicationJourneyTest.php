@@ -214,6 +214,69 @@ class ApplicationJourneyTest extends TestCase
         $this->getJson('/api/v1/admin/dashboard')->assertOk()->assertJsonPath('funnel.5.count', 1);
     }
 
+    public function test_document_reviews_and_checks_are_linked(): void
+    {
+        $token = $this->registerStudent();
+        $this->uploadAll($token);
+        $this->withToken($token)->postJson('/api/v1/student/application/consent', ['guardian_name' => 'Abdullahi Musa', 'relationship' => 'father', 'phone' => '08069998877'])->assertOk();
+        $this->withToken($token)->postJson('/api/v1/student/application/consent/verify', ['code' => self::OTP])->assertOk();
+        $this->withToken($token)->postJson('/api/v1/student/application/submit', ['confirm_accurate' => true, 'accept_terms' => true, 'consent_biometrics' => true])->assertOk();
+        $app = Application::first();
+
+        $this->app['auth']->forgetGuards();
+        $case = $this->asStaff('verifier@bsguss.local')->getJson("/api/v1/admin/cases/{$app->id}")->assertOk()->json();
+        $identity = collect($case['checks'])->firstWhere('type', 'identity');
+        $this->assertTrue($identity['can_decide']);
+        $idDocs = collect($identity['documents']);
+        $this->assertGreaterThanOrEqual(2, $idDocs->count(), 'Passport photo and birth certificate at least');
+        $this->assertSame(['pending'], $idDocs->pluck('status')->unique()->values()->all());
+        $docId = fn (string $code) => collect($case['documents'])->firstWhere('type_code', $code)['id'];
+        $status = fn (array $res, string $type) => collect($res['checks'])->firstWhere('type', $type)['status'];
+
+        // Accepting one identity document: the check waits for the others.
+        $res = $this->putJson('/api/v1/admin/documents/'.$docId('PASSPORT_PHOTO').'/review', ['status' => 'verified'])->assertOk()->json();
+        $this->assertSame('identity', $res['link']['check']);
+        $this->assertFalse($res['link']['changed']);
+        $this->assertNotEmpty($res['link']['waiting']);
+        $this->assertSame('pending', $status($res, 'identity'));
+
+        // Asking for a new birth certificate puts the identity check (and the application) into needs correction.
+        $res = $this->putJson('/api/v1/admin/documents/'.$docId('BIRTH_CERT').'/review', ['status' => 'needs_correction', 'reason' => 'Too blurred to read'])->assertOk()->json();
+        $this->assertTrue($res['link']['changed']);
+        $this->assertSame('needs_correction', $status($res, 'identity'));
+        $this->assertSame('Birth certificate: Too blurred to read', collect($res['checks'])->firstWhere('type', 'identity')['reason']);
+        $this->assertSame('needs_correction', $res['application']['status']);
+
+        // The check cannot be verified past a document that was sent back.
+        $this->putJson("/api/v1/admin/cases/{$app->id}/checks/identity", ['status' => 'verified'])->assertUnprocessable()->assertJsonValidationErrors('status');
+
+        // Accepting the birth certificate after all: the problem is gone; accept the rest and the check verifies itself.
+        $res = $this->putJson('/api/v1/admin/documents/'.$docId('BIRTH_CERT').'/review', ['status' => 'verified'])->assertOk()->json();
+        $remaining = collect($res['checks'])->firstWhere('type', 'identity')['documents'];
+        foreach ($remaining as $d) {
+            if ($d['status'] === 'pending') {
+                $res = $this->putJson("/api/v1/admin/documents/{$d['id']}/review", ['status' => 'verified'])->assertOk()->json();
+            }
+        }
+        $this->assertSame('verified', $status($res, 'identity'));
+        $this->assertTrue($res['link']['changed']);
+        $this->assertSame([], $res['link']['waiting']);
+
+        // Verifying a check directly accepts its documents nobody reviewed yet.
+        $res = $this->putJson("/api/v1/admin/cases/{$app->id}/checks/jamb", ['status' => 'verified'])->assertOk()->json();
+        $this->assertSame(1, $res['accepted_documents']);
+        $this->assertSame('verified', collect($res['documents'])->firstWhere('type_code', 'JAMB_RESULT')['status']);
+
+        // An officer whose role cannot decide the check only records the document review.
+        $bio = \App\Models\User::role('biometric_officer')->first() ?? tap(\App\Models\User::factory()->create(['type' => 'staff']))->assignRole('biometric_officer');
+        $letter = \App\Models\Document::find($docId('LGA_INDIGENE_LETTER'));
+        $letter->update(['status' => 'verified']);
+        $link = app(\App\Services\DocumentCheckService::class)->afterDocumentReview($letter->fresh(['type', 'student', 'application']), $bio);
+        $this->assertFalse($link['can_decide']);
+        $this->assertFalse($link['changed']);
+        $this->assertSame('pending', $app->fresh()->checks()->where('type', 'indigene')->value('status') ?? 'pending');
+    }
+
     public function test_officer_scoped_to_one_lga_cannot_open_other_lga_case(): void
     {
         $token = $this->registerStudent('08061230000');

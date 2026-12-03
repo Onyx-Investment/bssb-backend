@@ -48,29 +48,37 @@ Route::middleware('throttle:api')->group(function () {
 
     // ---------- Student portal ----------
     Route::prefix('student')->middleware(['auth:sanctum', 'student'])->group(function () {
-        Route::get('application', [Student\ApplicationController::class, 'show']);
-        Route::put('application/personal', [Student\ApplicationController::class, 'savePersonal']);
-        Route::put('application/academic', [Student\ApplicationController::class, 'saveAcademic']);
-        Route::put('application/admission', [Student\ApplicationController::class, 'saveAdmission']);
-        Route::put('application/bank', [Student\ApplicationController::class, 'saveBank']);
-        Route::post('application/consent', [Student\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
-        Route::post('application/consent/verify', [Student\ApplicationController::class, 'consentVerify']);
-        Route::post('application/submit', [Student\ApplicationController::class, 'submit']);
-        Route::get('slip', [Student\ApplicationController::class, 'slip']);
+        // Portal access fee (open even when the fee is unpaid).
+        Route::get('fee', [Student\FeeController::class, 'show']);
+        Route::post('fee/pay', [Student\FeeController::class, 'pay'])->middleware('throttle:sensitive');
+        Route::post('fee/verify', [Student\FeeController::class, 'verify']);
 
-        Route::get('documents', [Student\DocumentController::class, 'index']);
-        Route::post('documents', [Student\DocumentController::class, 'store']);
-        Route::delete('documents/{id}', [Student\DocumentController::class, 'destroy']);
+        // Everything else needs the fee paid when it is switched on.
+        Route::middleware('portal.fee')->group(function () {
+            Route::get('application', [Student\ApplicationController::class, 'show']);
+            Route::put('application/personal', [Student\ApplicationController::class, 'savePersonal']);
+            Route::put('application/academic', [Student\ApplicationController::class, 'saveAcademic']);
+            Route::put('application/admission', [Student\ApplicationController::class, 'saveAdmission']);
+            Route::put('application/bank', [Student\ApplicationController::class, 'saveBank']);
+            Route::post('application/consent', [Student\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
+            Route::post('application/consent/verify', [Student\ApplicationController::class, 'consentVerify']);
+            Route::post('application/submit', [Student\ApplicationController::class, 'submit']);
+            Route::get('slip', [Student\ApplicationController::class, 'slip']);
 
-        Route::post('face/session', [Student\FaceController::class, 'session']);
-        Route::post('face/capture', [Student\FaceController::class, 'capture']);
+            Route::get('documents', [Student\DocumentController::class, 'index']);
+            Route::post('documents', [Student\DocumentController::class, 'store']);
+            Route::delete('documents/{id}', [Student\DocumentController::class, 'destroy']);
 
-        Route::post('appointments', [Student\AppointmentController::class, 'book']);
-        Route::post('appointments/cancel', [Student\AppointmentController::class, 'cancel']);
+            Route::post('face/session', [Student\FaceController::class, 'session']);
+            Route::post('face/capture', [Student\FaceController::class, 'capture']);
 
-        Route::get('corrections', [Student\CorrectionController::class, 'index']);
-        Route::post('corrections', [Student\CorrectionController::class, 'store']);
-        Route::post('appeals', [Student\CorrectionController::class, 'appeal']);
+            Route::post('appointments', [Student\AppointmentController::class, 'book']);
+            Route::post('appointments/cancel', [Student\AppointmentController::class, 'cancel']);
+
+            Route::get('corrections', [Student\CorrectionController::class, 'index']);
+            Route::post('corrections', [Student\CorrectionController::class, 'store']);
+            Route::post('appeals', [Student\CorrectionController::class, 'appeal']);
+        });
     });
 
     // ---------- Admin portal ----------
@@ -81,6 +89,7 @@ Route::middleware('throttle:api')->group(function () {
             Route::get('auth/me', [Admin\AuthController::class, 'me']);
             Route::post('auth/logout', [Admin\AuthController::class, 'logout']);
             Route::get('dashboard', [Admin\DashboardController::class, 'stats']);
+            Route::get('geography', [Admin\GeographyController::class, 'index']); // LGAs and wards
 
             // Legacy register import
             Route::middleware('role:import_officer|supervisor|super_admin')->group(function () {
@@ -230,6 +239,13 @@ Route::middleware('throttle:api')->group(function () {
             Route::post('selection/confirm', [Admin\SelectionController::class, 'confirm'])->middleware('role:supervisor|super_admin');
             Route::post('selection/approve', [Admin\SelectionController::class, 'approve'])->middleware('role:executive|super_admin');
 
+            // Portal access fees paid by students
+            Route::prefix('portal-fees')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
+                Route::get('/', [Admin\PortalFeeController::class, 'index']);
+                Route::post('{fee}/check', [Admin\PortalFeeController::class, 'check'])->middleware('role:finance_officer|supervisor|super_admin');
+                Route::post('waive', [Admin\PortalFeeController::class, 'waive'])->middleware('role:supervisor|super_admin');
+            });
+
             // Graduation and payment stoppages
             Route::prefix('stoppages')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
                 Route::get('/', [Admin\StoppageController::class, 'index']);
@@ -298,6 +314,7 @@ Route::middleware('throttle:api')->group(function () {
                     Route::post('programmes', [Admin\SettingsController::class, 'saveProgramme']);
                     Route::put('programmes/{programme}', [Admin\SettingsController::class, 'saveProgramme']);
                     Route::put('branding', [Admin\SettingsController::class, 'saveBranding']);
+                    Route::put('portal-fee', [Admin\PortalFeeController::class, 'saveSettings']);
                     Route::get('integrations', [Admin\SettingsController::class, 'integrations']);
                     Route::put('sms', [Admin\SettingsController::class, 'saveSms']);
                     Route::put('paystack', [Admin\SettingsController::class, 'savePaystack']);
