@@ -39,7 +39,7 @@ class DisbursementController extends Controller
             ->sortBy(fn ($s) => $ids->search($s->id))->values()
             ->map(fn ($s) => $this->row($s) + ['score' => collect($res['matches'])->firstWhere('student_id', $s->id)['score'] ?? null]);
 
-        return ['checked' => true, 'message' => $students->isEmpty() ? 'No awarded student matches this fingerprint.' : null, 'students' => $students];
+        return ['checked' => true, 'message' => $students->isEmpty() ? (($res['unreadable'] ?? false) ? 'The fingerprint could not be read clearly. Wipe the reader and the finger, then scan again.' : 'No awarded student matches this fingerprint.') : null, 'students' => $students];
     }
 
     public function search(Request $r)
@@ -78,6 +78,7 @@ class DisbursementController extends Controller
                 'matcher_available' => $this->matcher->available(),
             ],
             'bank' => $student->bankAccount?->summary(),
+            'require_presence' => \App\Support\DisbursementSettings::requirePresence(),
             'payments' => $student->payments()->with(['round:id,name,status', 'verifier:id,name'])->latest()->get()->map(fn (Payment $p) => [
                 'id' => $p->id, 'round' => $p->round->name, 'round_status' => $p->round->status, 'amount' => $p->amount, 'status' => $p->status,
                 'verification_method' => $p->verification_method, 'verified_by' => $p->verifier?->name, 'verified_at' => $p->verified_at, 'paid_at' => $p->paid_at, 'note' => $p->note,

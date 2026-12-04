@@ -60,6 +60,7 @@ Route::middleware('throttle:api')->group(function () {
             Route::put('application/academic', [Student\ApplicationController::class, 'saveAcademic']);
             Route::put('application/admission', [Student\ApplicationController::class, 'saveAdmission']);
             Route::put('application/bank', [Student\ApplicationController::class, 'saveBank']);
+            Route::post('application/bank/lookup', [Student\ApplicationController::class, 'lookupBank'])->middleware('throttle:30,1');
             Route::post('application/consent', [Student\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
             Route::post('application/consent/verify', [Student\ApplicationController::class, 'consentVerify']);
             Route::post('application/submit', [Student\ApplicationController::class, 'submit']);
@@ -73,7 +74,8 @@ Route::middleware('throttle:api')->group(function () {
             Route::post('face/capture', [Student\FaceController::class, 'capture']);
 
             Route::post('appointments', [Student\AppointmentController::class, 'book']);
-            Route::post('appointments/cancel', [Student\AppointmentController::class, 'cancel']);
+            Route::post('appointments/change', [Student\AppointmentController::class, 'requestChange'])->middleware('throttle:10,1');
+            Route::post('appointments/change/cancel', [Student\AppointmentController::class, 'cancelChange']);
 
             Route::get('corrections', [Student\CorrectionController::class, 'index']);
             Route::post('corrections', [Student\CorrectionController::class, 'store']);
@@ -90,6 +92,7 @@ Route::middleware('throttle:api')->group(function () {
             Route::post('auth/logout', [Admin\AuthController::class, 'logout']);
             Route::get('dashboard', [Admin\DashboardController::class, 'stats']);
             Route::get('geography', [Admin\GeographyController::class, 'index']); // LGAs and wards
+            Route::post('banks/lookup', Admin\BankLookupController::class)->middleware('throttle:60,1'); // name on an account, as it is typed
 
             // Legacy register import
             Route::middleware('role:import_officer|supervisor|super_admin')->group(function () {
@@ -123,6 +126,7 @@ Route::middleware('throttle:api')->group(function () {
 
             Route::middleware('role:verification_officer|indigene_officer|supervisor|super_admin')->group(function () {
                 Route::get('cases', [Admin\CaseController::class, 'index']);
+                Route::post('cases/identify', [Admin\CaseController::class, 'identify'])->middleware('throttle:30,1');
                 Route::get('cases/officers', [Admin\CaseController::class, 'officers']);
                 Route::get('cases/{application}', [Admin\CaseController::class, 'show']);
                 Route::put('cases/{application}/checks/{type}', [Admin\CaseController::class, 'setCheck']);
@@ -171,6 +175,10 @@ Route::middleware('throttle:api')->group(function () {
                 });
 
             // Verification centre desk
+            // The two scans of one finger at enrolment (tertiary and secondary screening)
+            Route::post('biometrics/compare', [Admin\CentreDeskController::class, 'compare'])
+                ->middleware(['role:biometric_officer|verification_officer|supervisor|super_admin', 'throttle:120,1']);
+
             Route::prefix('centre')->middleware('role:biometric_officer|supervisor|super_admin')->group(function () {
                 Route::get('appointments', [Admin\CentreDeskController::class, 'appointments']);
                 Route::post('check-in', [Admin\CentreDeskController::class, 'checkIn']);
@@ -268,6 +276,7 @@ Route::middleware('throttle:api')->group(function () {
                     Route::post('rounds/{round}/add-students', [Admin\FinanceController::class, 'addStudents']);
                     Route::post('rounds/{round}/schedule', [Admin\FinanceController::class, 'prepareSchedule']);
                     Route::post('rounds/{round}/verify', [Admin\FinanceController::class, 'verifyMany']);
+                    Route::post('rounds/{round}/verify-all', [Admin\FinanceController::class, 'verifyAllReady']);
                     Route::put('payments/{payment}/amount', [Admin\FinanceController::class, 'setAmount']);
                     Route::put('payments/{payment}/hold', [Admin\FinanceController::class, 'hold']);
                     Route::post('schedules/{schedule}/paid', [Admin\FinanceController::class, 'markPaid']);
@@ -288,6 +297,20 @@ Route::middleware('throttle:api')->group(function () {
             });
 
             Route::get('rankings', [Admin\RankingController::class, 'index'])->middleware('role:executive|super_admin|supervisor');
+
+            // Requests from students to change their screening centre or date
+            Route::middleware('role:biometric_officer|supervisor|super_admin')->group(function () {
+                Route::get('screening-changes', [Admin\AppointmentChangeController::class, 'index']);
+                Route::post('screening-changes/{change}/approve', [Admin\AppointmentChangeController::class, 'approve']);
+                Route::post('screening-changes/{change}/reject', [Admin\AppointmentChangeController::class, 'reject']);
+            });
+
+            // Screening dates: the days and times students can book
+            Route::middleware('role:supervisor|super_admin')->group(function () {
+                Route::get('screening-days', [Admin\ScreeningDayController::class, 'index']);
+                Route::put('screening-days', [Admin\ScreeningDayController::class, 'save']);
+                Route::post('screening-days/bulk', [Admin\ScreeningDayController::class, 'bulk']);
+            });
 
             Route::prefix('settings')->group(function () {
                 Route::get('signatories', [Admin\SettingsController::class, 'signatories']);
@@ -315,6 +338,9 @@ Route::middleware('throttle:api')->group(function () {
                     Route::put('programmes/{programme}', [Admin\SettingsController::class, 'saveProgramme']);
                     Route::put('branding', [Admin\SettingsController::class, 'saveBranding']);
                     Route::put('portal-fee', [Admin\PortalFeeController::class, 'saveSettings']);
+                    Route::put('bank-accounts', [Admin\SettingsController::class, 'saveBankAccounts']);
+                    Route::put('guardian-consent', [Admin\SettingsController::class, 'saveGuardianConsent']);
+                    Route::put('disbursement', [Admin\SettingsController::class, 'saveDisbursement']);
                     Route::get('integrations', [Admin\SettingsController::class, 'integrations']);
                     Route::put('sms', [Admin\SettingsController::class, 'saveSms']);
                     Route::put('paystack', [Admin\SettingsController::class, 'savePaystack']);

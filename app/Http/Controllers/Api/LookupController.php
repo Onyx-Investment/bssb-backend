@@ -3,13 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\Appointment;
 use App\Models\Course;
 use App\Models\Institution;
 use App\Models\Lga;
 use App\Models\ScholarshipProgramme;
 use App\Models\VerificationCentre;
-use Carbon\CarbonPeriod;
 use App\Support\Settings;
 use Illuminate\Http\Request;
 
@@ -33,6 +31,7 @@ class LookupController extends Controller
         return [
             'programme' => $p?->only(['id', 'name', 'code', 'year', 'session', 'opens_at', 'closes_at']),
             'selection' => $p ? \App\Http\Controllers\Api\Admin\SelectionController::publicSummary($p) : null,
+            'guardian_consent' => \App\Support\ConsentSettings::required(),
         ];
     }
 
@@ -66,30 +65,11 @@ class LookupController extends Controller
     }
 
     /** Available dates for a centre over the next 30 days (weekdays only), with remaining capacity per slot. */
-    public function slots(VerificationCentre $centre)
+    /** Open days and times at a centre, from tomorrow, as set on the Screening dates page. */
+    public function slots(VerificationCentre $centre, \App\Services\ScreeningSchedule $schedule)
     {
-        $slots = config('bsguss.appointment_slots');
-        $perSlot = (int) ceil($centre->daily_capacity / count($slots));
-        $from = now()->addDay()->startOfDay();
-        $to = now()->addDays(30);
-        $booked = Appointment::where('verification_centre_id', $centre->id)
-            ->whereBetween('appointment_date', [$from->toDateString(), $to->toDateString()])
-            ->whereIn('status', ['booked', 'checked_in', 'completed'])
-            ->selectRaw('appointment_date, slot, count(*) as c')->groupBy('appointment_date', 'slot')->get()
-            ->mapWithKeys(fn ($r) => [$r->appointment_date->toDateString().'|'.$r->slot => $r->c]);
+        $from = \Carbon\CarbonImmutable::tomorrow();
 
-        $days = [];
-        foreach (CarbonPeriod::create($from, $to) as $d) {
-            if ($d->isWeekend()) {
-                continue;
-            }
-            $day = ['date' => $d->toDateString(), 'slots' => []];
-            foreach ($slots as $s) {
-                $day['slots'][] = ['slot' => $s, 'remaining' => max(0, $perSlot - ($booked[$d->toDateString().'|'.$s] ?? 0))];
-            }
-            $days[] = $day;
-        }
-
-        return $days;
+        return $schedule->openDays($centre, $from, $from->addYear());
     }
 }

@@ -9,6 +9,7 @@ use App\Models\Student;
 use App\Models\User;
 use App\Models\VerificationCheck;
 use App\Support\Audit;
+use App\Support\ConsentSettings;
 use App\Support\ReferenceGenerator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -56,6 +57,10 @@ class ApplicationService
             ->where(fn ($q) => $q->whereNull('scholarship_programme_id')->orWhere('scholarship_programme_id', $programme->id))
             ->orderBy('sort_order')->get()
             ->filter(function (DocumentType $t) use ($student) {
+                // The consent form is only asked for while guardian consent is switched on (Settings).
+                if ($t->code === ConsentSettings::FORM_CODE && ! ConsentSettings::required()) {
+                    return false;
+                }
                 $c = $t->condition ?? [];
                 if (isset($c['under_age'])) {
                     return $student->age !== null && $student->age < $c['under_age'];
@@ -101,7 +106,7 @@ class ApplicationService
             }
         }
         // No live photo here: the biometric officer takes it with a webcam at screening, with the fingerprints.
-        if ($s->age !== null && $s->age < 18 && ! $s->consents()->whereNotNull('otp_verified_at')->exists()) {
+        if (ConsentSettings::appliesTo($s) && ! $s->consents()->whereNotNull('otp_verified_at')->exists()) {
             $missing[] = ['step' => 'consent', 'item' => 'Guardian consent'];
         }
 
@@ -224,7 +229,7 @@ class ApplicationService
             $status = $app->checks->firstWhere('type', $type)?->status ?? 'pending';
             if ($status !== 'verified') {
                 $blockers[] = $type === 'biometrics' && $status === 'pending'
-                    ? 'Biometrics: fingerprints not captured yet (Centre desk)'
+                    ? 'Biometrics: fingerprints not captured yet (Biometric capture)'
                     : "{$label}: ".str_replace('_', ' ', $status);
             }
         }

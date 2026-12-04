@@ -158,4 +158,42 @@ class PaystackTransfersTest extends TestCase
         Http::assertSentCount(collect(Http::recorded())->count());
         $this->assertCount(2, collect(Http::recorded())->filter(fn ($x) => str_ends_with($x[0]->url(), '/transferrecipient')));
     }
+
+    public function test_check_status_sends_and_settles_when_no_queue_worker_runs(): void
+    {
+        config(['services.paystack.secret' => 'sk_test_transfers']);
+        $s = $this->approvedSchedule();
+        $this->ps['balance'] = 500_000_00;
+        $this->fakePaystack();
+        Integrations::setTransfersEnabled(true);
+        \Illuminate\Support\Facades\Queue::fake(); // no worker: the queued send never runs
+
+        $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/finance/schedules/{$s->id}/paystack", ['confirm_reference' => $s->reference])->assertOk();
+        $this->assertSame([], $this->ps['bulk']);
+        $this->assertSame(2, Payment::where('payment_schedule_id', $s->id)->where('status', 'scheduled')->count());
+
+        // The finance page's Check status sends what is waiting…
+        $r = $this->postJson("/api/v1/admin/finance/schedules/{$s->id}/paystack/check")->assertOk()->json();
+        $this->assertCount(1, $this->ps['bulk']);
+        $this->assertSame(2, $r['sent_now']);
+        $this->assertSame('paying', $r['status']);
+        $this->assertSame(2, $r['sending']);
+
+        // …and, once Paystack has paid them (no webhook reaches a local server), finds out and finishes the schedule.
+        $refs = Payment::where('payment_schedule_id', $s->id)->orderBy('id')->pluck('transfer_reference')->all();
+        $this->ps['verify'] = [
+            $refs[0] => Http::response(['status' => true, 'data' => ['reference' => $refs[0], 'status' => 'success', 'transfer_code' => 'TRF_1']]),
+            $refs[1] => Http::response(['status' => true, 'data' => ['reference' => $refs[1], 'status' => 'failed', 'transfer_code' => 'TRF_2', 'reason' => 'Account closed']]),
+        ];
+        $this->fakePaystack();
+        $r = $this->postJson("/api/v1/admin/finance/schedules/{$s->id}/paystack/check")->assertOk()->json();
+        $this->assertSame('paid', $r['status']);
+        $this->assertSame(1, $r['paid']);
+        $this->assertEquals(60000, $r['paid_total']);
+        $this->assertSame(1, $r['returned']);
+        $this->assertCount(1, $this->ps['bulk'], 'nothing sent twice');
+
+        // The scheduled command does the same for any schedule still paying.
+        $this->artisan('bsguss:check-paystack-transfers')->assertExitCode(0);
+    }
 }

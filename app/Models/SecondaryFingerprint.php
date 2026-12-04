@@ -7,9 +7,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SecondaryFingerprint extends Model
 {
-    protected $fillable = ['secondary_screening_id', 'finger', 'template', 'quality', 'scanner_model', 'scanner_serial'];
+    protected $fillable = ['secondary_screening_id', 'finger', 'template', 'template_2', 'quality', 'scanner_model', 'scanner_serial'];
 
-    protected $hidden = ['template'];
+    protected $hidden = ['template', 'template_2'];
 
     public function screening(): BelongsTo
     {

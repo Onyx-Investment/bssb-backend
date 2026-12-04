@@ -104,7 +104,9 @@ class SettingsController extends Controller
             'metadata_schema' => 'nullable|array',
             'metadata_schema.*.key' => 'required|string|max:40',
             'metadata_schema.*.label' => 'required|string|max:80',
-            'metadata_schema.*.type' => 'required|in:text,date,number,lga',
+            'metadata_schema.*.type' => 'required|in:text,date,number,lga,choice',
+            'metadata_schema.*.options' => 'nullable|array',
+            'metadata_schema.*.options.*' => 'string|max:120',
             'metadata_schema.*.required' => 'boolean',
         ]);
         $type = $type ? tap($type)->update($data) : DocumentType::create($data);
@@ -252,6 +254,9 @@ class SettingsController extends Controller
                 'held_last_7_days' => \App\Models\SmsLog::where('status', 'disabled')->where('created_at', '>=', now()->subDays(7))->count(),
                 'sent_last_7_days' => \App\Models\SmsLog::whereIn('status', ['sent', 'logged'])->where('created_at', '>=', now()->subDays(7))->count(),
             ],
+            'bank_accounts' => \App\Services\Banking\BankAccountService::settings(),
+            'guardian_consent' => \App\Support\ConsentSettings::settings(),
+            'disbursement' => \App\Support\DisbursementSettings::settings(),
             'portal_fee' => \App\Services\PortalFeeService::settings(),
             'paystack' => [
                 'transfers_enabled' => \App\Support\Integrations::transfersEnabled(),
@@ -387,5 +392,36 @@ class SettingsController extends Controller
         Audit::log('settings.user_saved', $user, ['roles' => $data['roles']]);
 
         return $user->load('roles:id,name', 'scopes');
+    }
+
+    /** Whether students may save a bank account whose name does not match theirs (flagged for the officer) or are refused. */
+    public function saveBankAccounts(Request $r)
+    {
+        $data = $r->validate(['allow_name_mismatch' => 'required|boolean']);
+        $old = \App\Services\Banking\BankAccountService::settings();
+        $new = \App\Services\Banking\BankAccountService::saveSettings($data['allow_name_mismatch']);
+        Audit::log('settings.bank_accounts', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
+    }
+
+    public function saveGuardianConsent(Request $r)
+    {
+        $data = $r->validate(['required' => 'required|boolean']);
+        $old = \App\Support\ConsentSettings::settings();
+        $new = \App\Support\ConsentSettings::save($data['required']);
+        Audit::log('settings.guardian_consent', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
+    }
+
+    public function saveDisbursement(Request $r)
+    {
+        $data = $r->validate(['require_presence' => 'required|boolean']);
+        $old = \App\Support\DisbursementSettings::settings();
+        $new = \App\Support\DisbursementSettings::save($data['require_presence']);
+        Audit::log('settings.disbursement', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
     }
 }

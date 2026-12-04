@@ -89,6 +89,7 @@ class ApplicationJourneyTest extends TestCase
 
     public function test_new_applicant_to_eligible_with_biometrics(): void
     {
+        \App\Support\ConsentSettings::save(true);
         $token = $this->registerStudent();
         $this->uploadAll($token);
         $this->livePhoto($token);
@@ -110,7 +111,46 @@ class ApplicationJourneyTest extends TestCase
         // Book a biometric appointment
         $centre = VerificationCentre::first();
         $date = now()->addWeekday()->toDateString();
-        $appt = $this->withToken($token)->postJson('/api/v1/student/appointments', ['verification_centre_id' => $centre->id, 'appointment_date' => $date, 'slot' => 'morning'])->assertCreated()->json();
+        $book = fn (array $b) => $this->withToken($token)->postJson('/api/v1/student/appointments', $b + ['verification_centre_id' => $centre->id, 'appointment_date' => $date]);
+        $book(['slot' => '09:00-10:00'])->assertUnprocessable(); // nothing published yet
+        $this->asStaff('superadmin@bsguss.local')->putJson('/api/v1/admin/screening-days', [
+            'date' => $date, 'times' => [['start' => '09:00', 'end' => '10:00', 'capacity' => 1], ['start' => '10:00', 'end' => '11:00', 'capacity' => 5]],
+        ])->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->assertSame([1, 5], array_column($this->getJson("/api/v1/centres/{$centre->id}/slots")->json('0.slots'), 'remaining'));
+        $book(['slot' => '11:00-12:00'])->assertUnprocessable(); // not one of the published times
+        $appt = $book(['slot' => '09:00-10:00'])->assertCreated()->json();
+        $this->assertSame(0, $this->getJson("/api/v1/centres/{$centre->id}/slots")->json('0.slots.0.remaining'));
+        // The booked time cannot be removed from the calendar while the student holds it.
+        $this->asStaff('superadmin@bsguss.local')->putJson('/api/v1/admin/screening-days', [
+            'date' => $date, 'times' => [['start' => '10:00', 'end' => '11:00', 'capacity' => 5]],
+        ])->assertUnprocessable();
+        $this->app['auth']->forgetGuards();
+
+        // Booked: no rebooking; the student asks for a change of date/time or of centre instead.
+        $book(['slot' => '10:00-11:00'])->assertUnprocessable();
+        $change = fn (array $b) => $this->withToken($token)->postJson('/api/v1/student/appointments/change', $b + ['appointment_date' => $date, 'reason' => 'I have an exam that morning']);
+        $change(['type' => 'date', 'slot' => '09:00-10:00'])->assertUnprocessable(); // same as now
+        $req = $change(['type' => 'date', 'slot' => '10:00-11:00'])->assertCreated()->json();
+        $change(['type' => 'date', 'slot' => '10:00-11:00'])->assertUnprocessable(); // one request at a time
+        $this->assertSame('pending', $this->withToken($token)->getJson('/api/v1/student/application')->json('appointment_change.status'));
+        $this->asStaff('verifier@bsguss.local')->getJson('/api/v1/admin/screening-changes')->assertForbidden();
+        $list = $this->asStaff('superadmin@bsguss.local')->getJson('/api/v1/admin/screening-changes')->assertOk();
+        $this->assertSame(5, $list->json('requests.0.places_left'));
+        $this->postJson("/api/v1/admin/screening-changes/{$req['id']}/approve")->assertOk()->assertJsonPath('status', 'approved');
+        $this->postJson("/api/v1/admin/screening-changes/{$req['id']}/reject", ['note' => 'too late'])->assertUnprocessable();
+        $this->app['auth']->forgetGuards();
+        $this->assertSame('10:00-11:00', $this->withToken($token)->getJson('/api/v1/student/slip')->json('appointment.slot'));
+
+        $other = VerificationCentre::where('id', '!=', $centre->id)->first();
+        $req2 = $change(['type' => 'centre', 'verification_centre_id' => $other->id, 'slot' => '10:00-11:00'])->assertCreated()->json();
+        $this->asStaff('superadmin@bsguss.local')->postJson("/api/v1/admin/screening-changes/{$req2['id']}/reject")->assertUnprocessable(); // note required
+        $this->postJson("/api/v1/admin/screening-changes/{$req2['id']}/reject", ['note' => 'That centre is full for your LGA'])->assertOk();
+        $this->app['auth']->forgetGuards();
+        $slip = $this->withToken($token)->getJson('/api/v1/student/slip')->json();
+        $this->assertSame($centre->name, $slip['appointment']['centre']);
+        $this->assertNotNull($slip['photo_url'], 'The passport photograph is on the slip');
+        $this->assertStringContainsString('/files/passport/', $slip['photo_url']);
         $this->withToken($token)->getJson('/api/v1/student/slip')->assertOk()->assertJsonPath('appointment.qr_token', $appt['qr_token']);
 
         $app = Application::first();
@@ -133,11 +173,46 @@ class ApplicationJourneyTest extends TestCase
         $st = $app->student;
         \Illuminate\Support\Facades\Http::fake([
             '*/bank/resolve?account_number=0000000000*' => \Illuminate\Support\Facades\Http::response(['status' => false, 'message' => 'Could not resolve account name'], 422),
+            // A parent's account: only the surname matches.
+            '*/bank/resolve?account_number=1234567890*' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => ['account_name' => strtoupper("ABDULLAHI {$st->surname}"), 'account_number' => '1234567890']]),
             '*/bank/resolve*' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => ['account_name' => strtoupper("{$st->first_name} {$st->surname}"), 'account_number' => '0690000031']]),
             '*/bank*' => \Illuminate\Support\Facades\Http::response(['status' => true, 'data' => [['name' => 'Access Bank', 'code' => '044', 'active' => true]], 'meta' => ['next' => null]]),
         ]);
         $this->app['auth']->forgetGuards();
         $this->withToken($token)->putJson('/api/v1/student/application/bank', ['bank_code' => '044', 'account_number' => '0000000000'])->assertUnprocessable(); // bank does not know it
+
+        // By default an account in another name is saved, with a warning, for the officer to decide.
+        $this->withToken($token)->putJson('/api/v1/student/application/bank', ['bank_code' => '044', 'account_number' => '1234567890'])->assertOk()
+            ->assertJsonPath('bank.name_check', 'partial')->assertJson(['bank_warning' => true]);
+
+        // Only the super admin can require accounts in the student's own name.
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('verifier@bsguss.local')->putJson('/api/v1/admin/settings/bank-accounts', ['allow_name_mismatch' => false])->assertForbidden();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('superadmin@bsguss.local')->putJson('/api/v1/admin/settings/bank-accounts', ['allow_name_mismatch' => false])->assertOk()->assertJson(['allow_name_mismatch' => false]);
+        $this->getJson('/api/v1/admin/settings/integrations')->assertJsonPath('bank_accounts.allow_name_mismatch', false);
+
+        // Looking it up as they type already says so, before they press Save.
+        $this->app['auth']->forgetGuards();
+        $this->withToken($token)->postJson('/api/v1/student/application/bank/lookup', ['bank_code' => '044', 'account_number' => '1234567890'])->assertOk()
+            ->assertJson(['name_check' => 'partial', 'allowed' => false])->assertJsonPath('account_name', strtoupper("ABDULLAHI {$st->surname}"));
+        $this->withToken($token)->postJson('/api/v1/student/application/bank/lookup', ['bank_code' => '044', 'account_number' => '0690000031'])->assertOk()
+            ->assertJson(['name_check' => 'matched', 'allowed' => true]);
+        $this->withToken($token)->postJson('/api/v1/student/application/bank/lookup', ['bank_code' => '044', 'account_number' => '0000000000'])->assertUnprocessable()->assertJsonValidationErrors('account_number');
+        // Staff looking up the same account for the student may still save it.
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('verifier@bsguss.local')->postJson('/api/v1/admin/banks/lookup', ['bank_code' => '044', 'account_number' => '1234567890', 'owner' => 'student', 'owner_id' => $st->id])->assertOk()
+            ->assertJson(['name_check' => 'partial', 'allowed' => true]);
+
+        // Now the student cannot save it ...
+        $this->app['auth']->forgetGuards();
+        $this->withToken($token)->putJson('/api/v1/student/application/bank', ['bank_code' => '044', 'account_number' => '1234567890'])
+            ->assertUnprocessable()->assertJsonValidationErrors('account_number');
+        // ... but the verification officer, with the student in front of them, still can (flagged).
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('verifier@bsguss.local')->putJson("/api/v1/admin/cases/{$app->id}/bank", ['bank_code' => '044', 'account_number' => '1234567890'])->assertOk();
+        $this->assertSame('partial', $st->fresh()->bankAccount->name_check);
+        $this->app['auth']->forgetGuards();
         $this->withToken($token)->putJson('/api/v1/student/application/bank', ['bank_code' => '044', 'account_number' => '0690000031'])->assertOk()
             ->assertJsonPath('bank.name_check', 'matched')->assertJsonPath('bank.account_masked', '******0031');
         $this->app['auth']->forgetGuards();
@@ -175,10 +250,14 @@ class ApplicationJourneyTest extends TestCase
         $low = array_merge($fingers, [['finger' => 'R_INDEX', 'template' => $tpl, 'quality' => 20]]);
         $this->postJson("/api/v1/admin/centre/students/{$sid}/fingerprints", ['fingers' => $low])->assertUnprocessable(); // quality too low
 
+        $fingers[0]['template_2'] = $tpl.'2'; // the second scan of the left thumb
         $enrol = $this->postJson("/api/v1/admin/centre/students/{$sid}/fingerprints", [
             'appointment_id' => $appt['id'], 'fingers' => $fingers, 'exceptions' => [['finger' => 'R_INDEX', 'reason' => 'injured', 'note' => 'Bandaged']],
         ])->assertOk()->json();
         $this->assertSame('enrolled_with_exception', $enrol['status']);
+        $thumb = \App\Models\FingerprintTemplate::where('finger', 'L_THUMB')->latest('id')->first();
+        $this->assertSame($tpl.'2', $thumb->template_2);
+        $this->assertStringNotContainsString($tpl, (string) \Illuminate\Support\Facades\DB::table('fingerprint_templates')->where('id', $thumb->id)->value('template_2'), 'stored encrypted');
         $this->assertSame('pending', $app->checks()->where('type', 'biometrics')->value('status'), 'Exception needs supervisor approval');
 
         $this->app['auth']->forgetGuards();
@@ -212,6 +291,27 @@ class ApplicationJourneyTest extends TestCase
 
         // Dashboard reflects it
         $this->getJson('/api/v1/admin/dashboard')->assertOk()->assertJsonPath('funnel.5.count', 1);
+    }
+
+    public function test_guardian_consent_is_off_by_default(): void
+    {
+        $token = $this->registerStudent(); // under 18
+        $show = $this->withToken($token)->getJson('/api/v1/student/application')->json();
+        $this->assertFalse($show['consent_required']);
+        $this->assertNotContains('GUARDIAN_CONSENT_FORM', array_column($show['document_types'], 'code'));
+        $this->assertFalse($this->getJson('/api/v1/programme')->json('guardian_consent'));
+
+        $this->uploadAll($token);
+        $this->livePhoto($token);
+        $show = $this->withToken($token)->getJson('/api/v1/student/application')->json();
+        $this->assertSame([], $show['application']['missing']);
+        $this->withToken($token)->postJson('/api/v1/student/application/submit', ['confirm_accurate' => true, 'accept_terms' => true, 'consent_biometrics' => true])->assertOk();
+
+        // Switched on: the form and the consent step come back for under-18s.
+        \App\Support\ConsentSettings::save(true);
+        $other = $this->withToken($token)->getJson('/api/v1/student/application')->json();
+        $this->assertTrue($other['consent_required']);
+        $this->assertContains('GUARDIAN_CONSENT_FORM', array_column($other['document_types'], 'code'));
     }
 
     public function test_document_reviews_and_checks_are_linked(): void

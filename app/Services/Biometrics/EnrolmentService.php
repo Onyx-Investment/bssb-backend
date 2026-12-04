@@ -62,6 +62,7 @@ class EnrolmentService
                     'biometric_enrolment_id' => $enrolment->id,
                     'finger' => $f,
                     'template' => $c['template'],
+                    'template_2' => $c['template_2'] ?? null,
                     'quality' => $c['quality'],
                     'scanner_model' => $c['scanner_model'] ?? null,
                     'scanner_serial' => $c['scanner_serial'] ?? null,
@@ -80,7 +81,7 @@ class EnrolmentService
             return $enrolment;
         });
 
-        $dedup = $this->matcher->enrolAndSearch($student->id, $captured->map(fn ($c) => $c['template'])->all());
+        $dedup = $this->matcher->enrolAndSearch($student->id, self::gallery($captured));
         // Secondary school students share the gallery under a high subject id; they are not tertiary duplicates.
         $dedup['secondary_matches'] = array_values(array_filter($dedup['matches'], fn ($m) => \App\Services\SecondaryScreeningService::isSecondarySubject((int) $m['student_id'])));
         $dedup['matches'] = array_values(array_filter($dedup['matches'], fn ($m) => ! \App\Services\SecondaryScreeningService::isSecondarySubject((int) $m['student_id'])));
@@ -95,6 +96,26 @@ class EnrolmentService
         $this->syncCheck($student, $officer);
 
         return $enrolment->fresh(['templates', 'exceptions']);
+    }
+
+    /**
+     * What the matcher holds for one person: each finger's scan, plus its second scan as "<finger>#2".
+     *
+     * @param  iterable<string, array{template: string, template_2?: ?string}|object>  $fingers  keyed by finger
+     */
+    public static function gallery(iterable $fingers): array
+    {
+        $out = [];
+        foreach ($fingers as $finger => $f) {
+            $f = (array) (is_object($f) && method_exists($f, 'only') ? $f->only(['finger', 'template', 'template_2']) : $f);
+            $finger = $f['finger'] ?? $finger;
+            $out[$finger] = $f['template'];
+            if (! empty($f['template_2'])) {
+                $out[$finger.'#2'] = $f['template_2'];
+            }
+        }
+
+        return $out;
     }
 
     public function approveException(BiometricException $exception, User $supervisor): void

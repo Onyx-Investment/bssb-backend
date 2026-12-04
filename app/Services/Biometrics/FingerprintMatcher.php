@@ -18,9 +18,12 @@ interface FingerprintMatcher
     /**
      * 1:N search: which enrolled students does this fingerprint belong to? Best first.
      *
-     * @return array{checked: bool, matches: array<int, array{student_id:int, score:float}>}
+     * @return array{checked: bool, matches: array<int, array{student_id:int, score:float}>, unreadable?: bool}
      */
     public function identify(string $probeTemplate): array;
+
+    /** 1:1 between two fresh scans (e.g. the two scans of one finger at enrolment). Null when matching is off or unreadable. */
+    public function compare(string $a, string $b): ?float;
 
     public function remove(int $studentId): void;
 

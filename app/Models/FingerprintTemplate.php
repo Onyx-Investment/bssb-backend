@@ -7,14 +7,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class FingerprintTemplate extends Model
 {
-    protected $fillable = ['biometric_enrolment_id', 'finger', 'template', 'format', 'quality', 'scanner_model', 'scanner_serial'];
+    protected $fillable = ['biometric_enrolment_id', 'finger', 'template', 'template_2', 'format', 'quality', 'scanner_model', 'scanner_serial'];
 
-    protected $hidden = ['template'];
+    protected $hidden = ['template', 'template_2'];
 
     protected function casts(): array
     {
         return [
             'template' => 'encrypted',
+            'template_2' => 'encrypted',
         ];
     }
 

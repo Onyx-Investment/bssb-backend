@@ -100,7 +100,7 @@ class DatabaseSeeder extends Seeder
         $types = [
             ['PASSPORT_PHOTO', 'Passport photograph', true, 'identity', [], 'Recent passport photograph on a white background.'],
             ['BIRTH_CERT', 'Birth certificate', true, 'identity', [
-                ['key' => 'issuing_authority', 'label' => 'Issuing authority (e.g. NPC, hospital)', 'type' => 'text', 'required' => true],
+                ['key' => 'issuing_authority', 'label' => 'Issuing authority', 'type' => 'choice', 'options' => \App\Models\DocumentType::BIRTH_CERT_AUTHORITIES, 'required' => true],
                 ['key' => 'certificate_number', 'label' => 'Certificate number', 'type' => 'text', 'required' => true],
                 ['key' => 'date_of_birth_on_certificate', 'label' => 'Date of birth shown on certificate', 'type' => 'date', 'required' => true],
             ], 'National Population Commission birth certificate or approved declaration of age.'],

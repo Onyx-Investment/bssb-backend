@@ -16,6 +16,7 @@ class EligibilityService
     {
         return [
             'state_of_origin' => 'Bauchi',
+            'min_age' => (int) config('bsguss.min_applicant_age', 15),
             'max_age' => 30,
             'min_jamb_score' => null,
             'require_admission' => true,
@@ -37,6 +38,9 @@ class EligibilityService
 
         if (strcasecmp((string) $s->state_of_origin, $rules['state_of_origin']) !== 0) {
             $failed[] = "State of origin is not {$rules['state_of_origin']}";
+        }
+        if (($rules['min_age'] ?? null) && $s->age !== null && $s->age < $rules['min_age']) {
+            $failed[] = "Younger than {$rules['min_age']}";
         }
         if ($rules['max_age'] && $s->age !== null && $s->age > $rules['max_age']) {
             $failed[] = "Older than {$rules['max_age']}";

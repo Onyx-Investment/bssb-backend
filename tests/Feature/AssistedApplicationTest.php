@@ -13,6 +13,7 @@ class AssistedApplicationTest extends TestCase
 {
     public function test_officer_fills_application_for_register_student_then_captures_fingerprints(): void
     {
+        \App\Support\ConsentSettings::save(true);
         // A record from the imported register: no account, no phone.
         $s = Student::create([
             'source' => 'legacy_import', 'record_status' => 'unclaimed', 'surname' => 'BALA', 'first_name' => 'AMINA',

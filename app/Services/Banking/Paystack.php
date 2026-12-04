@@ -66,6 +66,21 @@ class Paystack
      */
     public function resolve(string $accountNumber, string $bankCode): array
     {
+        // Looked up as the officer types, then again on save: keep a bank's answer for 10 minutes.
+        $key = 'paystack:resolve:'.hash('sha256', $bankCode.'|'.$accountNumber);
+        if ($hit = \Illuminate\Support\Facades\Cache::get($key)) {
+            return $hit;
+        }
+        $res = $this->resolveNow($accountNumber, $bankCode);
+        if (in_array($res['status'], ['resolved', 'invalid'], true)) {
+            \Illuminate\Support\Facades\Cache::put($key, $res, now()->addMinutes(10));
+        }
+
+        return $res;
+    }
+
+    private function resolveNow(string $accountNumber, string $bankCode): array
+    {
         if (! $this->configured()) {
             return ['status' => 'unavailable', 'message' => 'Paystack is not set up, so the account name could not be confirmed.'];
         }

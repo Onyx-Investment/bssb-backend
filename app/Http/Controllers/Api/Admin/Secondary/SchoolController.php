@@ -56,8 +56,6 @@ class SchoolController extends Controller
     {
         $data = $r->validate(['bank_code' => 'required|string|max:20', 'account_number' => 'required|string|max:20']);
         // A school account is usually in the school's name; the check compares with the main words of its name.
-        $words = collect(preg_split('/\s+/', $school->name))->reject(fn ($w) => in_array(mb_strtoupper($w), ['GOVERNMENT', 'GOVT', 'SECONDARY', 'SCHOOL', 'DAY', 'JUNIOR', 'SENIOR', 'COLLEGE', 'GSS', 'GDSS', 'GJSS'], true))->values()->all();
-
-        return $banks->saveForOwner($school, $data, $words ?: [$school->name], true, $r->user());
+        return $banks->saveForOwner($school, $data, BankAccountService::schoolNames($school), true, $r->user());
     }
 }

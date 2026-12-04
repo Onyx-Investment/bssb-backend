@@ -20,6 +20,11 @@ class NullFingerprintMatcher implements FingerprintMatcher
         return ['checked' => false, 'matches' => []];
     }
 
+    public function compare(string $a, string $b): ?float
+    {
+        return null;
+    }
+
     public function remove(int $studentId): void {}
 
     public function available(): bool

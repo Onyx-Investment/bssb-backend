@@ -125,6 +125,7 @@ class FinanceController extends Controller
                 $s->waiting = $s->payments()->where('status', 'scheduled')->count();
             }),
             'paystack_transfers' => \App\Support\Integrations::transfersEnabled() && app(\App\Services\Banking\Paystack::class)->configured(),
+            'require_presence' => \App\Support\DisbursementSettings::requirePresence(),
             'payments' => $payments,
         ];
     }
@@ -161,15 +162,21 @@ class FinanceController extends Controller
         return $payment;
     }
 
-    /** Secondary payments (to schools and guardians) are confirmed on the round page rather than at the desk. */
+    /**
+     * Payments confirmed on the round page: secondary payments to schools and guardians (with a note on how they
+     * were checked) and, when in-person verification is switched off, any payment.
+     */
     public function verifyMany(Request $r, PaymentRound $round)
     {
-        $data = $r->validate(['payment_ids' => 'required|array|min:1', 'payment_ids.*' => 'integer', 'note' => 'required|string|max:500']);
+        $presence = \App\Support\DisbursementSettings::requirePresence();
+        $data = $r->validate(['payment_ids' => 'required|array|min:1', 'payment_ids.*' => 'integer', 'note' => ($presence ? 'required' : 'nullable').'|string|max:500']);
         $done = 0;
         $errors = [];
-        foreach ($round->payments()->whereIn('id', $data['payment_ids'])->whereIn('payee', ['school', 'guardian'])->get() as $p) {
+        $payments = $round->payments()->whereIn('id', $data['payment_ids'])->when($presence, fn ($q) => $q->whereIn('payee', ['school', 'guardian']))->get();
+        foreach ($payments as $p) {
             try {
-                $this->finance->verify($p, 'manual', $data['note'], $r->user());
+                $deskOnly = in_array($p->payee, ['student', 'self'], true);
+                $this->finance->verify($p, $deskOnly ? 'not_required' : 'manual', $data['note'] ?? ($deskOnly ? null : 'Checked on the round page'), $r->user());
                 $done++;
             } catch (ValidationException $e) {
                 $errors[] = $p->payeeName().': '.collect($e->errors())->flatten()->first();
@@ -177,6 +184,31 @@ class FinanceController extends Controller
         }
 
         return ['verified' => $done, 'errors' => array_slice($errors, 0, 20)];
+    }
+
+    /**
+     * In-person verification switched off: verifies every payment in the round that is ready (bank account and
+     * amount in place). Payments on hold, stopped or already in a schedule are left alone.
+     */
+    public function verifyAllReady(Request $r, PaymentRound $round)
+    {
+        if (\App\Support\DisbursementSettings::requirePresence()) {
+            throw ValidationException::withMessages(['round' => 'In-person verification is switched on: students are verified at the Disbursement desk.']);
+        }
+        $done = 0;
+        $errors = [];
+        foreach ($round->payments()->whereIn('status', ['pending', 'failed'])->orderBy('id')->cursor() as $p) {
+            try {
+                $deskOnly = in_array($p->payee, ['student', 'self'], true);
+                $this->finance->verify($p, $deskOnly ? 'not_required' : 'manual', $deskOnly ? null : 'Checked on the round page', $r->user());
+                $done++;
+            } catch (ValidationException $e) {
+                $errors[] = $p->payeeName().': '.collect($e->errors())->flatten()->first();
+            }
+        }
+        Audit::log('finance.verified_all_ready', $round, ['verified' => $done, 'not_ready' => count($errors)]);
+
+        return ['verified' => $done, 'not_ready' => count($errors), 'errors' => array_slice($errors, 0, 20)];
     }
 
     public function prepareSchedule(Request $r, PaymentRound $round)

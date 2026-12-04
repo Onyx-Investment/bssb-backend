@@ -10,6 +10,7 @@ use App\Models\Student;
 use App\Services\Biometrics\EnrolmentService;
 use App\Services\Biometrics\FaceCaptureService;
 use App\Support\Audit;
+use App\Support\StudentCard;
 use App\Support\StudentPresenter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
@@ -90,8 +91,25 @@ class CentreDeskController extends Controller
     {
         $r->validate(['q' => 'required|string|min:3']);
 
-        return Student::search($r->q)->inLgas($r->user()->scopedLgaIds())->with('lga:id,name', 'latestApplication:applications.id,applications.student_id,applications.reference,applications.status')->limit(20)->get()
-            ->map(fn ($s) => ['id' => $s->id, 'full_name' => $s->full_name, 'lga' => $s->lga?->name, 'date_of_birth' => $s->date_of_birth?->toDateString(), 'application' => $s->latestApplication?->only(['reference', 'status'])]);
+        // Enough to confirm the person before opening their record (shown in a modal at the desk).
+        return StudentCard::with(Student::search($r->q)->inLgas($r->user()->scopedLgaIds()))
+            ->limit(20)->get()
+            ->map(fn (Student $s) => StudentCard::make($s));
+    }
+
+    /**
+     * Compares the two scans of one finger taken at enrolment. They must match each other before the finger is
+     * accepted, so every saved finger can be found again. checked=false when matching is off (no check made).
+     */
+    public function compare(Request $r, \App\Services\Biometrics\FingerprintMatcher $matcher)
+    {
+        $data = $r->validate(['a' => 'required|string|max:200000', 'b' => 'required|string|max:200000']);
+        if (config('bsguss.fingerprint.driver') !== 'http') {
+            return ['checked' => false, 'score' => null, 'threshold' => (int) config('bsguss.fingerprint.match_threshold')];
+        }
+        $score = $matcher->compare($data['a'], $data['b']);
+
+        return ['checked' => $score !== null, 'score' => $score, 'threshold' => (int) config('bsguss.fingerprint.match_threshold')];
     }
 
     public function faceSession(Request $r, Student $student)
@@ -117,6 +135,7 @@ class CentreDeskController extends Controller
             'fingers' => 'array',
             'fingers.*.finger' => 'required|in:L_THUMB,L_INDEX,L_MIDDLE,L_RING,L_LITTLE,R_THUMB,R_INDEX,R_MIDDLE,R_RING,R_LITTLE',
             'fingers.*.template' => 'required|string|max:200000',
+            'fingers.*.template_2' => 'nullable|string|max:200000', // second scan of the same finger
             'fingers.*.quality' => 'required|integer|min:0|max:100',
             'fingers.*.scanner_model' => 'nullable|string|max:60',
             'fingers.*.scanner_serial' => 'nullable|string|max:60',

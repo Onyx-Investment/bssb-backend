@@ -106,14 +106,14 @@ class SecondaryScreeningService
         DB::transaction(function () use ($screening, $captured, $excepted, $officer) {
             $screening->fingerprints()->delete();
             foreach ($captured as $f => $c) {
-                SecondaryFingerprint::create(['secondary_screening_id' => $screening->id, 'finger' => $f, 'template' => $c['template'], 'quality' => $c['quality'],
+                SecondaryFingerprint::create(['secondary_screening_id' => $screening->id, 'finger' => $f, 'template' => $c['template'], 'template_2' => $c['template_2'] ?? null, 'quality' => $c['quality'],
                     'scanner_model' => $c['scanner_model'] ?? null, 'scanner_serial' => $c['scanner_serial'] ?? null]);
             }
             $screening->update(['exceptions' => $excepted->map(fn ($e, $f) => ['finger' => $f, 'reason' => $e['reason'], 'note' => $e['note'] ?? null,
                 'recorded_by' => $officer->id, 'approved_by' => null, 'approved_at' => null])->values()->all(), 'officer_id' => $officer->id]);
         });
 
-        $dedup = $this->fingers->enrolAndSearch(self::OFFSET + $pupil->id, $captured->map(fn ($c) => $c['template'])->all());
+        $dedup = $this->fingers->enrolAndSearch(self::OFFSET + $pupil->id, \App\Services\Biometrics\EnrolmentService::gallery($captured));
         $matches = collect($dedup['matches'])->map(function ($m) {
             $id = (int) $m['student_id'];
             if (self::isSecondarySubject($id)) {

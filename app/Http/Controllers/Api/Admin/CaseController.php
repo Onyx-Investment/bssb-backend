@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Application;
 use App\Models\Document;
 use App\Models\FaceCapture;
+use App\Models\Student;
 use App\Models\User;
 use App\Services\ApplicationService;
 use App\Services\DocumentCheckService;
@@ -22,6 +23,31 @@ use Illuminate\Validation\ValidationException;
 class CaseController extends Controller
 {
     public function __construct(private ApplicationService $apps, private DocumentService $docs, private DuplicateService $dups, private DocumentCheckService $links) {}
+
+    /**
+     * Who does this fingerprint belong to? Scans one finger at the Screening page and pulls up the student
+     * (1:N search of the enrolled fingerprints). Only students with a submitted application, in the officer's LGAs.
+     */
+    public function identify(Request $r, \App\Services\Biometrics\FingerprintMatcher $matcher)
+    {
+        $data = $r->validate(['template' => 'required|string|max:200000']);
+        $res = $matcher->identify($data['template']);
+        Audit::log('screening.identify', null, ['checked' => $res['checked'], 'matches' => count($res['matches'])]);
+        \Illuminate\Support\Facades\Log::info('Fingerprint identify (Screening)', ['checked' => $res['checked'], 'unreadable' => $res['unreadable'] ?? false, 'top' => array_slice($res['top'] ?? $res['matches'], 0, 5)]);
+        if (! $res['checked']) {
+            return ['checked' => false, 'message' => 'Fingerprint matching is not available right now. Search by name or reference instead.', 'students' => []];
+        }
+        $scores = collect($res['matches'])
+            ->reject(fn ($m) => \App\Services\SecondaryScreeningService::isSecondarySubject((int) $m['student_id']))
+            ->mapWithKeys(fn ($m) => [(int) $m['student_id'] => $m['score']]);
+        $students = \App\Support\StudentCard::with(Student::query()->whereIn('id', $scores->keys())->inLgas($r->user()->scopedLgaIds()))
+            ->whereHas('applications', fn ($a) => $a->where('status', '!=', 'draft'))
+            ->get()
+            ->sortByDesc(fn ($s) => $scores[$s->id])->values()
+            ->map(fn ($s) => \App\Support\StudentCard::make($s) + ['score' => $scores[$s->id]]);
+
+        return ['checked' => true, 'message' => $students->isEmpty() ? (($res['unreadable'] ?? false) ? 'The fingerprint could not be read clearly. Wipe the reader and the finger, then scan again.' : 'No student with a submitted application matches this fingerprint.') : null, 'students' => $students];
+    }
 
     public function index(Request $r)
     {

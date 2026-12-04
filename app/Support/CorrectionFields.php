@@ -21,7 +21,12 @@ class CorrectionFields
     {
         return match ($field) {
             'surname', 'first_name', 'other_names' => ['required', 'string', 'max:80', new PersonName],
-            'date_of_birth' => ['required', 'date_format:Y-m-d', 'before:-10 years', 'after:-60 years'],
+            'date_of_birth' => ['required', 'date_format:Y-m-d', 'after:-60 years', function ($a, $v, $fail) {
+                $min = (int) config('bsguss.min_applicant_age');
+                if (strtotime((string) $v) > strtotime("-$min years")) {
+                    $fail("The student must be at least $min years old.");
+                }
+            }],
             'gender' => ['required', 'in:male,female'],
             'lga_id' => ['required', function ($a, $v, $fail) {
                 if (! Lga::where('name', $v)->orWhere('id', $v)->exists()) {

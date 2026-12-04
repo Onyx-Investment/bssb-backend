@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\FinanceService;
 use App\Support\Audit;
 use App\Support\Integrations;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -74,15 +75,35 @@ class PaystackTransferService
         return $amount <= 5000 ? 10.0 : ($amount <= 50000 ? 25.0 : 50.0);
     }
 
-    /** Sends the schedule's remaining payments in batches. Runs in the queue. */
-    public function send(PaymentSchedule $s): void
+    /**
+     * Sends the schedule's remaining payments in batches. Runs in the queue, or from "Check status" when no queue
+     * worker is running ($maxBatches limits how much one request sends). One sender at a time per schedule.
+     */
+    public function send(PaymentSchedule $s, ?int $maxBatches = null): void
     {
         if ($s->status !== 'paying') {
             return;
         }
+        $lock = Cache::lock("paystack-send-{$s->id}", 900);
+        if (! $lock->get()) {
+            return; // already being sent (the queue job or another check)
+        }
+        try {
+            $this->sendBatches($s, $maxBatches);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function sendBatches(PaymentSchedule $s, ?int $maxBatches): void
+    {
         $s->loadMissing('round');
+        $batches = 0;
         $s->payments()->where('status', 'scheduled')->with(['student.bankAccount', 'pupil.ownAccount', 'school'])->orderBy('id')
-            ->chunkById(self::BATCH, function ($payments) use ($s) {
+            ->chunkById(self::BATCH, function ($payments) use ($s, $maxBatches, &$batches) {
+                if ($maxBatches !== null && $batches++ >= $maxBatches) {
+                    return false;
+                }
                 $items = [];
                 foreach ($payments as $p) {
                     $acc = $p->account();
@@ -122,11 +143,21 @@ class PaystackTransferService
         $this->finishIfDone($s->fresh());
     }
 
-    /** Asks Paystack about every payment still sending (when the webhook has not reported). */
+    /**
+     * Settles a schedule being paid without waiting for the webhook or the queue: sends payments still waiting
+     * (a batch at a time, so the request stays short), then asks Paystack how each sent transfer ended.
+     */
     public function check(PaymentSchedule $s): array
     {
-        $counts = ['checked' => 0, 'not_sent' => 0, 'unreachable' => 0];
-        foreach ($s->payments()->where('status', 'sending')->get() as $p) {
+        $counts = ['checked' => 0, 'not_sent' => 0, 'unreachable' => 0, 'sent_now' => 0];
+        // Only transfers sent before this check are asked about: one sent a moment ago may not show at Paystack yet.
+        $alreadySending = $s->payments()->where('status', 'sending')->pluck('id');
+        if ($s->status === 'paying' && $s->payments()->where('status', 'scheduled')->exists()) {
+            $before = $s->payments()->where('status', 'scheduled')->count();
+            $this->send($s, 2);
+            $counts['sent_now'] = max(0, $before - $s->payments()->where('status', 'scheduled')->count());
+        }
+        foreach ($s->payments()->where('status', 'sending')->whereIn('id', $alreadySending)->get() as $p) {
             $r = $this->paystack->verifyTransfer($p->transfer_reference);
             $counts['checked']++;
             if ($r === null) {
@@ -144,8 +175,18 @@ class PaystackTransferService
             SendPaystackTransfers::dispatch($s->id);
         }
         $this->finishIfDone($s);
+        $s = $s->fresh();
 
-        return $counts;
+        // Where the schedule stands now, for the finance page.
+        return $counts + [
+            'status' => $s->status,
+            'paid' => $s->payments()->where('status', 'paid')->count(),
+            'paid_total' => (float) $s->payments()->where('status', 'paid')->sum('amount'),
+            'sending' => $s->payments()->where('status', 'sending')->count(),
+            'waiting' => $s->payments()->where('status', 'scheduled')->count(),
+            // Transfers that failed leave the schedule (returned for checking); count them by their audit trail.
+            'returned' => \App\Models\AuditLog::where('action', 'finance.paystack_failed')->where('data->schedule', $s->id)->count(),
+        ];
     }
 
     /** A webhook event: transfer.success, transfer.failed or transfer.reversed. */

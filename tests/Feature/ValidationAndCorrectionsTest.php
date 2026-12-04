@@ -46,6 +46,42 @@ class ValidationAndCorrectionsTest extends TestCase
         ])->assertJsonValidationErrors(['jamb.reg_no', 'ssce.0.exam_number']);
     }
 
+    public function test_applicant_must_be_at_least_15(): void
+    {
+        $token = $this->student();
+        $lga = Lga::orderBy('name')->value('id');
+        $personal = fn (string $dob) => [
+            'surname' => 'Garba', 'first_name' => 'Zainab', 'date_of_birth' => $dob, 'gender' => 'female',
+            'lga_id' => $lga, 'ward_name' => 'Ward 2', 'community' => 'Kofar Wambai', 'residential_address' => 'No 1 Road',
+            'guardian' => ['name' => 'Garba Musa', 'relationship' => 'father', 'phone' => '0806 111 3333'],
+        ];
+        $this->withToken($token)->putJson('/api/v1/student/application/personal', $personal(now()->subYears(15)->addDay()->toDateString()))
+            ->assertUnprocessable()->assertJsonPath('errors.date_of_birth.0', 'The student must be at least 15 years old.');
+        $this->withToken($token)->putJson('/api/v1/student/application/personal', $personal(now()->subYears(15)->toDateString()))->assertOk(); // 15 today
+
+        // A correction cannot make the student younger than 15 either.
+        $this->withToken($token)->postJson('/api/v1/student/corrections', ['reason' => 'My date of birth is wrong.', 'field' => 'date_of_birth', 'new_value' => now()->subYears(14)->toDateString()])
+            ->assertJsonValidationErrors('changes.0.new_value');
+    }
+
+    public function test_a_subject_cannot_be_listed_twice_in_the_same_exam(): void
+    {
+        $token = $this->student();
+        $jamb = ['reg_no' => '20265550002AB', 'exam_year' => 2026, 'score' => 250, 'first_choice_institution_id' => \App\Models\Institution::where('acronym', 'ATBU')->value('id'), 'first_choice_course' => 'Computer Science'];
+        $sitting = fn (string $body, string $no, array $subjects) => ['exam_body' => $body, 'exam_year' => 2026, 'exam_number' => $no, 'exam_type' => 'internal', 'subjects' => array_map(fn ($s) => ['subject' => $s, 'grade' => 'C4'], $subjects)];
+        $five = ['English Language', 'Mathematics', 'Biology', 'Chemistry', 'Physics'];
+
+        // "mathematics " is Mathematics again (case and spaces ignored).
+        $this->withToken($token)->putJson('/api/v1/student/application/academic', [
+            'jamb' => $jamb, 'ssce' => [$sitting('WAEC', '4102223334', [...$five, 'mathematics '])],
+        ])->assertUnprocessable()->assertJsonValidationErrors('ssce.0.subjects.5.subject');
+
+        // The same subject in two different sittings is fine.
+        $this->withToken($token)->putJson('/api/v1/student/application/academic', [
+            'jamb' => $jamb, 'ssce' => [$sitting('WAEC', '4102223334', $five), $sitting('NECO', '4102223335', $five)],
+        ])->assertOk();
+    }
+
     public function test_student_sends_several_corrections_in_one_request(): void
     {
         $token = $this->student();
@@ -80,6 +116,7 @@ class ValidationAndCorrectionsTest extends TestCase
         $token = $this->student();
         $this->withToken($token)->postJson('/api/v1/student/corrections', ['reason' => 'Name was misspelt here.', 'field' => 'first_name', 'new_value' => 'Zainab']);
         $this->app['auth']->forgetGuards();
-        $this->asStaff('superadmin@bsguss.local')->getJson('/api/v1/admin/centre/search?q=Garba')->assertOk()->assertJsonPath('0.full_name', 'GARBA ZAINAB');
+        $this->asStaff('superadmin@bsguss.local')->getJson('/api/v1/admin/centre/search?q=Garba')->assertOk()->assertJsonPath('0.full_name', 'GARBA ZAINAB')
+            ->assertJsonStructure([['id', 'full_name', 'gender', 'lga', 'date_of_birth', 'phone', 'record_status', 'jamb_reg_no', 'exam', 'photo_url', 'application', 'appointment', 'biometrics']]);
     }
 }

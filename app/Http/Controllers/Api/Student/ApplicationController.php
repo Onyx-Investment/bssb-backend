@@ -93,9 +93,11 @@ class ApplicationController extends Controller
                 ->map->only(['id', 'code', 'name', 'description', 'required', 'metadata_schema']),
             'photo' => $face ? ['captured_at' => $face->created_at, 'liveness_passed' => $face->liveness_passed] : null,
             'consent' => $s->consents()->latest()->first()?->only(['guardian_name', 'relationship', 'phone', 'otp_verified_at']),
-            'consent_required' => $s->age !== null && $s->age < 18,
+            'consent_required' => \App\Support\ConsentSettings::appliesTo($s),
+            'payment_in_person' => \App\Support\DisbursementSettings::requirePresence(),
             'appointment' => $appointment ? [
                 'id' => $appointment->id,
+                'centre_id' => $appointment->verification_centre_id,
                 'centre' => $appointment->centre->name,
                 'address' => $appointment->centre->address,
                 'date' => $appointment->appointment_date->toDateString(),
@@ -103,6 +105,10 @@ class ApplicationController extends Controller
                 'status' => $appointment->status,
                 'qr_token' => $appointment->qr_token,
             ] : null,
+            // The latest request to change this booking (pending, or the last decision on it).
+            'appointment_change' => $appointment
+                ? \App\Models\AppointmentChangeRequest::with(['centre', 'fromCentre'])->where('appointment_id', $appointment->id)->where('status', '!=', 'cancelled')->latest('id')->first()?->summary()
+                : null,
             'biometrics' => $s->enrolment?->only(['status', 'enrolled_at']),
             'bank' => $s->bankAccount?->summary(),
             'bank_editable' => $this->bankEditable($app),
@@ -119,6 +125,15 @@ class ApplicationController extends Controller
 
         return in_array($app->status, ['submitted', 'under_verification', 'needs_correction', 'verified', 'eligible', 'ineligible', 'selected', 'reserve', 'awarded'], true)
             && $check?->status !== 'verified';
+    }
+
+    /** Looks the account up with the bank as the student types it, before saving. */
+    public function lookupBank(Request $r)
+    {
+        $s = $this->student($r);
+        $data = $r->validate(['bank_code' => 'required|string|max:20', 'account_number' => 'required|string|max:20']);
+
+        return app(\App\Services\Banking\BankAccountService::class)->preview($data['account_number'], $data['bank_code'], [$s->surname, $s->first_name, $s->other_names], $this->officer($r) === null, $s);
     }
 
     public function saveBank(Request $r)
@@ -148,7 +163,7 @@ class ApplicationController extends Controller
             'surname' => ['required', 'string', 'max:80', new PersonName],
             'first_name' => ['required', 'string', 'max:80', new PersonName],
             'other_names' => ['nullable', 'string', 'max:120', new PersonName],
-            'date_of_birth' => 'required|date|before:-12 years|after:-40 years',
+            'date_of_birth' => ['required', 'date', 'before_or_equal:-'.config('bsguss.min_applicant_age').' years', 'after:-40 years'],
             'gender' => 'required|in:male,female',
             'nin' => 'nullable|digits:11',
             'email' => 'nullable|email|max:120',
@@ -165,7 +180,7 @@ class ApplicationController extends Controller
             'guardian.email' => 'nullable|email',
             'guardian.occupation' => ['nullable', 'string', 'max:120', new PlaceName],
             'guardian.address' => 'nullable|string|max:500',
-        ]);
+        ], ['date_of_birth.before_or_equal' => 'The student must be at least '.config('bsguss.min_applicant_age').' years old.', 'date_of_birth.after' => 'Check the date of birth: the student cannot be over 40.']);
         $lgaHasWards = Ward::where('lga_id', $data['lga_id'])->exists();
         // Pick from the ward list; a ward that is not on the list can be typed in instead.
         if (empty($data['ward_id']) && empty(trim($data['ward_name'] ?? ''))) {
@@ -242,6 +257,30 @@ class ApplicationController extends Controller
             'ssce.*.subjects.*.subject' => 'required|string|max:60',
             'ssce.*.subjects.*.grade' => 'required|in:A1,B2,B3,C4,C5,C6,D7,E8,F9,AR,ABS',
         ]);
+        // No subject twice in the same exam (ignoring case and spacing). Each sitting is checked on its own.
+        $dupes = [];
+        foreach ($data['ssce'] as $i => $sitting) {
+            $seen = [];
+            foreach ($sitting['subjects'] as $k => $sub) {
+                $name = mb_strtoupper(preg_replace('/\s+/', ' ', trim($sub['subject'])));
+                if (isset($seen[$name])) {
+                    $dupes["ssce.$i.subjects.$k.subject"] = "{$sub['subject']} is already listed in this exam.";
+                }
+                $seen[$name] = true;
+            }
+        }
+        $seen = [];
+        foreach ($data['jamb']['subjects'] ?? [] as $k => $sub) {
+            $name = mb_strtoupper(preg_replace('/\s+/', ' ', trim($sub['subject'])));
+            if (isset($seen[$name])) {
+                $dupes["jamb.subjects.$k.subject"] = "{$sub['subject']} is already listed.";
+            }
+            $seen[$name] = true;
+        }
+        if ($dupes) {
+            throw ValidationException::withMessages($dupes);
+        }
+
         $reg = Normalizer::examNumber($data['jamb']['reg_no']);
         $taken = JambRecord::where('reg_no', $reg)->where('student_id', '!=', $s->id)->exists();
         if ($taken) {
@@ -387,7 +426,13 @@ class ApplicationController extends Controller
             'jamb_reg_no' => $s->jambRecords()->value('reg_no'),
             'institution' => $admission?->institution?->name,
             'course' => $admission?->course?->name,
-            'photo_url' => $face ? \Illuminate\Support\Facades\URL::temporarySignedRoute('files.face', now()->addMinutes(10), ['capture' => $face->id]) : null,
+            // The passport photograph first; else the online live photo, else the register photo.
+            'photo_url' => match (true) {
+                (bool) $s->passport_photo_path => \Illuminate\Support\Facades\URL::temporarySignedRoute('files.passport', now()->addMinutes(10), ['student' => $s->id]),
+                (bool) $face => \Illuminate\Support\Facades\URL::temporarySignedRoute('files.face', now()->addMinutes(10), ['capture' => $face->id]),
+                (bool) $s->legacy_photo_path => \Illuminate\Support\Facades\URL::temporarySignedRoute('files.legacy', now()->addMinutes(10), ['student' => $s->id]),
+                default => null,
+            },
             'appointment' => $appointment ? [
                 'centre' => $appointment->centre->name,
                 'address' => $appointment->centre->address,

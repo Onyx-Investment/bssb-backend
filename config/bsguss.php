@@ -49,11 +49,14 @@ return [
         'match_threshold' => 40, // SourceAFIS recommends 40 for ~0.01% false match rate
     ],
 
+    // Youngest age a tertiary applicant can be (application form, corrections, eligibility). Secondary pupils are not affected.
+    'min_applicant_age' => (int) env('BSGUSS_MIN_AGE', 15),
+
     'import' => [
         'chunk_size' => 1000,
         'max_upload_kb' => 51200,
         'fuzzy_name_threshold' => 0.6,
-        'min_age' => 14,
+        'min_age' => (int) env('BSGUSS_MIN_AGE', 15), // younger rows are imported but flagged
         'max_age' => 30,
     ],
 

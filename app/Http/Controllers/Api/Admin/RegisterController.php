@@ -40,6 +40,9 @@ class RegisterController extends Controller
         $page->getCollection()->transform(fn ($s) => [
             'id' => $s->id,
             'full_name' => $s->full_name,
+            'first_name' => $s->first_name,
+            'surname' => $s->surname,
+            'other_names' => $s->other_names,
             'date_of_birth' => $s->date_of_birth?->toDateString(),
             'gender' => $s->gender,
             'lga' => $s->lga?->name,

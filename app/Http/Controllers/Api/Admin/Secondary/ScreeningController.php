@@ -94,6 +94,7 @@ class ScreeningController extends Controller
             'fingers' => 'array',
             'fingers.*.finger' => 'required|in:L_THUMB,L_INDEX,L_MIDDLE,L_RING,L_LITTLE,R_THUMB,R_INDEX,R_MIDDLE,R_RING,R_LITTLE',
             'fingers.*.template' => 'required|string|max:200000',
+            'fingers.*.template_2' => 'nullable|string|max:200000', // second scan of the same finger
             'fingers.*.quality' => 'required|integer|min:0|max:100',
             'fingers.*.scanner_model' => 'nullable|string|max:60',
             'fingers.*.scanner_serial' => 'nullable|string|max:60',
