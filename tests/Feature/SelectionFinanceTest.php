@@ -66,6 +66,30 @@ class SelectionFinanceTest extends TestCase
         $this->assertSame('awarded', $apps[0]->fresh()->status);
     }
 
+    public function test_second_approval_can_be_switched_off_so_confirming_awards(): void
+    {
+        $lga = Lga::value('id');
+        $one = $this->candidate(21, 300, $lga);
+        $two = $this->candidate(22, 250, $lga);
+
+        // On by default; only the super admin changes it.
+        $this->asStaff('supervisor@bsguss.local')->getJson('/api/v1/admin/selection')->assertOk()->assertJsonPath('second_approval', true);
+        $this->asStaff('supervisor@bsguss.local')->putJson('/api/v1/admin/settings/awards', ['second_approval' => false])->assertForbidden();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('superadmin@bsguss.local')->putJson('/api/v1/admin/settings/awards', ['second_approval' => false])->assertOk()->assertJson(['second_approval' => false]);
+        $this->getJson('/api/v1/admin/settings/integrations')->assertOk()->assertJsonPath('awards.second_approval', false);
+
+        // Off: the supervisor's confirmation awards the selected students straight away.
+        $this->app['auth']->forgetGuards();
+        $res = $this->asStaff('supervisor@bsguss.local')->postJson('/api/v1/admin/selection/confirm')->assertOk()->json();
+        $this->assertSame(2, $res['selected']);
+        $this->assertSame(2, $res['awarded']);
+        $this->assertSame('awarded', $one->fresh()->status);
+        $this->assertNotNull($one->fresh()->awarded_at);
+        $this->assertSame('awarded', $two->fresh()->status);
+        $this->getJson('/api/v1/admin/selection')->assertOk()->assertJsonPath('second_approval', false)->assertJsonPath('summary.awaiting_award', 0);
+    }
+
     public function test_round_desk_verification_schedule_and_payment(): void
     {
         $lga = Lga::value('id');

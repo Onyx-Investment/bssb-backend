@@ -189,14 +189,18 @@ class SelectionService
         };
     }
 
-    /** A supervisor confirms the preview: chosen applications become "selected", the rest go on the reserve list. */
+    /**
+     * A supervisor confirms the preview: chosen applications become "selected", the rest go on the reserve list.
+     * When a second officer's approval is switched off (Settings → Awards), the selected students are awarded at once.
+     */
     public function confirm(ScholarshipProgramme $programme, User $by): int
     {
         $preview = $this->preview($programme);
+        $direct = ! \App\Support\AwardSettings::secondApproval();
         if ($preview['rows']->whereIn('outcome', ['selected', 'reserve'])->isEmpty()) {
             throw ValidationException::withMessages(['selection' => 'There are no candidates to select. Only applications that passed verification are ranked; continuing scholars are confirmed in their own section.']);
         }
-        DB::transaction(function () use ($preview, $by) {
+        DB::transaction(function () use ($preview, $by, $direct) {
             foreach ($preview['rows'] as $row) {
                 if ($row['outcome'] === 'awarded') {
                     continue;
@@ -206,12 +210,16 @@ class SelectionService
                 if ($row['outcome'] === 'selected') {
                     $a->forceFill(['selected_by' => $by->id, 'selected_at' => now()])->save();
                     $a->transition('selected', 'Selected: '.$row['reason'], $by);
+                    if ($direct) {
+                        $a->forceFill(['awarded_by' => $by->id, 'awarded_at' => now()])->save();
+                        $a->transition('awarded', 'Awarded on selection (second approval switched off)', $by);
+                    }
                 } else {
                     $a->transition('reserve', 'Not within the number of awards', $by);
                 }
             }
         });
-        Audit::log('selection.confirmed', $programme, $preview['summary']);
+        Audit::log('selection.confirmed', $programme, $preview['summary'] + ['awarded_directly' => $direct]);
 
         return $preview['rows']->where('outcome', 'selected')->count();
     }

@@ -340,6 +340,7 @@ class SettingsController extends Controller
             'bank_accounts' => \App\Services\Banking\BankAccountService::settings(),
             'guardian_consent' => \App\Support\ConsentSettings::settings(),
             'disbursement' => \App\Support\DisbursementSettings::settings(),
+            'awards' => \App\Support\AwardSettings::settings(),
             'modules' => \App\Support\Modules::settings(),
             'abroad' => \App\Support\AbroadSettings::settings(),
             'academic_standing' => \App\Support\AcademicStanding::settings() + ['kinds' => \App\Support\AcademicStanding::KINDS],
@@ -508,6 +509,16 @@ class SettingsController extends Controller
         $old = \App\Support\DisbursementSettings::settings();
         $new = \App\Support\DisbursementSettings::save($data['require_presence']);
         Audit::log('settings.disbursement', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
+    }
+
+    public function saveAwards(Request $r)
+    {
+        $data = $r->validate(['second_approval' => 'required|boolean']);
+        $old = \App\Support\AwardSettings::settings();
+        $new = \App\Support\AwardSettings::save($data['second_approval']);
+        Audit::log('settings.awards', null, ['old' => $old, 'new' => $new]);
 
         return $new;
     }

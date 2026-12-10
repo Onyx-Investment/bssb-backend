@@ -359,6 +359,7 @@ Route::middleware('throttle:api')->group(function () {
                     Route::put('bank-accounts', [Admin\SettingsController::class, 'saveBankAccounts']);
                     Route::put('guardian-consent', [Admin\SettingsController::class, 'saveGuardianConsent']);
                     Route::put('disbursement', [Admin\SettingsController::class, 'saveDisbursement']);
+                    Route::put('awards', [Admin\SettingsController::class, 'saveAwards']);
                     Route::put('modules', [Admin\SettingsController::class, 'saveModules']);
                     Route::put('abroad', [Admin\SettingsController::class, 'saveAbroadMode']);
                     Route::put('academic-standing', [Admin\SettingsController::class, 'saveAcademicStanding']);

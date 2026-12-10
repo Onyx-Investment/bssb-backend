@@ -33,6 +33,7 @@ class SelectionController extends Controller
             'by_lga' => $preview['by_lga'],
             'rows' => $preview['rows']->values(),
             'continuing' => $this->continuing($p),
+            'second_approval' => \App\Support\AwardSettings::secondApproval(),
         ];
     }
 
@@ -117,7 +118,10 @@ class SelectionController extends Controller
 
     public function confirm(Request $r)
     {
-        return ['selected' => $this->selection->confirm($this->programme(), $r->user())];
+        $direct = ! \App\Support\AwardSettings::secondApproval();
+        $n = $this->selection->confirm($this->programme(), $r->user());
+
+        return ['selected' => $n, 'awarded' => $direct ? $n : 0, 'second_approval' => ! $direct];
     }
 
     public function approve(Request $r)
