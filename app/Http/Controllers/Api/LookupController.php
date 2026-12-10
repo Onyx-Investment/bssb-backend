@@ -42,7 +42,12 @@ class LookupController extends Controller
 
     public function institutions(Request $r)
     {
+        if ($r->boolean('abroad')) {
+            return $this->abroad($r);
+        }
+
         return Institution::select(['id', 'name', 'acronym', 'type', 'category', 'state'])
+            ->whereNull('country')
             ->where('approved', true)
             ->whereIn('category', Settings::enabledCategories())
             ->when($r->category, fn ($q) => $q->where('category', $r->category))
@@ -50,6 +55,49 @@ class LookupController extends Controller
             ->when($r->type, fn ($q) => $q->where('type', $r->type))
             ->withCount(['courses' => fn ($q) => $q->where('approved', true)])
             ->orderBy('name')->get();
+    }
+
+    /**
+     * Universities abroad the student may choose, by the Studying abroad setting: the Board's approved list, or
+     * any university on the world list. With about 10,000 universities, at most 50 are returned: search by name
+     * or pick a country.
+     */
+    private function abroad(Request $r)
+    {
+        $mode = \App\Support\AbroadSettings::mode();
+        if ($mode === 'off') {
+            return [];
+        }
+        $q = Institution::select(['id', 'name', 'acronym', 'type', 'category', 'country', 'country_code', 'website'])
+            ->whereNotNull('country')
+            ->when($mode === 'approved', fn ($q) => $q->where('approved', true))
+            ->when($r->country, fn ($q) => $q->where('country_code', $r->country));
+        if ($r->filled('q')) {
+            $term = trim((string) $r->q);
+            $q->where(fn ($w) => $w->where('name', 'like', "%{$term}%")->orWhere('country', 'like', "{$term}%"));
+        } elseif ($mode === 'any' && ! $r->country) {
+            return []; // too many to list: type a name or choose a country
+        }
+        if ($r->filled('id')) {
+            $q->orWhere(fn ($w) => $w->whereKey($r->integer('id'))->whereNotNull('country'));
+        }
+
+        return $q->orderBy('name')->limit(50)->get()->map(fn ($i) => $i->toArray() + ['courses_count' => 0]);
+    }
+
+    /** Countries with universities students may choose, by the Studying abroad setting. */
+    public function abroadCountries()
+    {
+        $mode = \App\Support\AbroadSettings::mode();
+        if ($mode === 'off') {
+            return ['mode' => 'off', 'countries' => []];
+        }
+
+        return [
+            'mode' => $mode,
+            'countries' => Institution::whereNotNull('country')->when($mode === 'approved', fn ($q) => $q->where('approved', true))
+                ->selectRaw('country_code as code, max(country) as name, count(*) as count')->groupBy('country_code')->orderBy('name')->get(),
+        ];
     }
 
     public function courses(Institution $institution)

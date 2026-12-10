@@ -111,6 +111,9 @@ class CaseController extends Controller
                 'status' => $application->status,
                 'submitted_at' => $application->submitted_at,
                 'channel' => $application->channel,
+                'applicant_type' => $application->applicant_type,
+                'scholar' => \App\Support\ContinuingScholars::state($application),
+                'abroad' => $s->scholarshipAdmission?->institution?->country,
                 'assisted_by' => $application->assistedBy?->name,
                 'eligibility_result' => $application->eligibility_result,
                 'assigned_officer' => $application->assignedOfficer?->only(['id', 'name']),
@@ -118,7 +121,7 @@ class CaseController extends Controller
                 'appeals' => $application->appeals,
                 'accept_blockers' => $this->apps->acceptBlockers($application),
             ],
-            'checks' => collect(config('bsguss.checks'))->map(function ($label, $type) use ($application, $r) {
+            'checks' => collect(\App\Support\Checks::for($application))->map(function ($label, $type) use ($application, $r) {
                 $c = $application->checks->firstWhere('type', $type);
 
                 return [
@@ -131,6 +134,14 @@ class CaseController extends Controller
                 ];
             })->values(),
             'profile' => StudentPresenter::profile($s),
+            // Existing (continuing) students: their current result, confirmed on the Results page or here.
+            'result' => ($res = \App\Models\AcademicResult::with('verifier:id,name')->where('student_id', $s->id)->where('for_session', $application->programme->session)->first())
+                ? $res->summary() + [
+                    'document_url' => $res->document?->signedUrl(),
+                    'verified_by' => $res->verifier?->name,
+                    'expected_minimum' => \App\Support\AcademicStanding::minimumOn($s->scholarshipAdmission?->institution, (float) $res->scale),
+                    'kind' => \App\Support\AcademicStanding::KINDS[\App\Support\AcademicStanding::kindOf($s->scholarshipAdmission?->institution)],
+                ] : null,
             'legacy_extra' => $s->legacy_extra,
             'documents' => $documents,
             'photos' => $photos,
@@ -155,6 +166,25 @@ class CaseController extends Controller
         app(\App\Services\Banking\BankAccountService::class)->saveForStudent($application->student, $data, $r->user());
 
         return $this->show($r, $application->fresh());
+    }
+
+    /**
+     * A student already in school says they are already on the scholarship: the officer confirms it (they continue
+     * without competing) or rejects it (they compete for a new award on their CGPA).
+     */
+    public function scholarClaim(Request $r, Application $application)
+    {
+        abort_unless($application->applicant_type === 'existing' && \App\Support\ContinuingScholars::settings()['self_declared'], 422, 'This student is not applying as already in school.');
+        $data = $r->validate(['decision' => 'required|in:confirmed,rejected', 'note' => 'nullable|string|max:500']);
+        if (in_array($application->status, ['selected', 'awarded'], true)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['decision' => 'The student has already been selected or awarded.']);
+        }
+        $application->update(['scholar_claim' => $data['decision'], 'scholar_claim_by' => $r->user()->id, 'scholar_claim_at' => now()]);
+        Audit::log('application.scholar_claim', $application, $data);
+        // Continuing or not changes the eligibility rules (CGPA minimum), so look again.
+        app(\App\Services\ApplicationService::class)->recompute($application->fresh(), $r->user());
+
+        return \App\Support\ContinuingScholars::state($application->fresh());
     }
 
     public function setCheck(Request $r, Application $application, string $type)

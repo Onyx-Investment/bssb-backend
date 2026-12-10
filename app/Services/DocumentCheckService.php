@@ -75,7 +75,7 @@ class DocumentCheckService
         if (! $check || ! $app || ! in_array($app->status, self::REVIEWABLE, true)) {
             return null;
         }
-        $label = config("bsguss.checks.$check", $check);
+        $label = \App\Support\Checks::label($check);
         $current = $app->checks()->where('type', $check)->first();
         $before = $current->status ?? 'pending';
         $rows = $this->documentsFor($app, $check);
@@ -93,7 +93,8 @@ class DocumentCheckService
             [$target, $reason] = ['needs_correction', "{$doc->type->name}: {$doc->review_reason}"];
         } elseif ($doc->status === 'rejected') {
             [$target, $reason] = ['rejected', "{$doc->type->name}: {$doc->review_reason}"];
-        } elseif (! $waiting) {
+        } elseif (! $waiting && $check !== 'result') {
+            // The Current result check passes only when an officer confirms the CGPA (Results page or the case).
             $target = 'verified';
         } elseif (in_array($before, ['needs_correction', 'rejected'], true)
             && ! $rows->contains(fn ($r) => in_array($r['document']->status ?? null, ['needs_correction', 'rejected'], true))) {

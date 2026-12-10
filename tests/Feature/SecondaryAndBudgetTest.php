@@ -27,6 +27,7 @@ class SecondaryAndBudgetTest extends TestCase
 
     public function test_enrol_approve_pay_school_and_guardian_and_budget(): void
     {
+        \App\Support\Modules::save(['secondary' => true]); // switched off by default: the scheme is for higher education
         config(['services.paystack.secret' => 'sk_test_x']);
         Http::fake([
             '*/bank/resolve?account_number=1111111111*' => Http::response(['status' => true, 'data' => ['account_name' => 'GOVERNMENT DAY SECONDARY SCHOOL DEMO']]),

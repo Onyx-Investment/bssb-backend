@@ -20,6 +20,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'student' => \App\Http\Middleware\EnsureStudent::class,
             'portal.fee' => \App\Http\Middleware\EnsurePortalFeePaid::class,
             'staff' => \App\Http\Middleware\EnsureStaff::class,
+            'module' => \App\Http\Middleware\EnsureModule::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

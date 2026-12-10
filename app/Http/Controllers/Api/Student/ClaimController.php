@@ -112,6 +112,8 @@ class ClaimController extends Controller
             return $user;
         });
         Audit::log('student.claimed', $student, ['method' => 'otp']);
+        // A record on the register of scholars: they continue their scholarship (they can change this while applying).
+        \App\Http\Controllers\Api\AuthController::startApplication($student, 'existing');
 
         return response()->json([
             'token' => $user->createToken('student-portal', ['student'])->plainTextToken,

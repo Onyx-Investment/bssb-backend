@@ -9,7 +9,7 @@ class StudentPresenter
 {
     public static function profile(Student $s): array
     {
-        $s->loadMissing(['lga:id,name', 'ward:id,name', 'guardians', 'jambRecords', 'ssceRecords', 'admissionRecords.institution:id,name,type', 'admissionRecords.course:id,name,faculty,department,duration_years']);
+        $s->loadMissing(['lga:id,name', 'ward:id,name', 'guardians', 'jambRecords', 'ssceRecords', 'admissionRecords.institution:id,name,type,country', 'admissionRecords.course:id,name,faculty,department,duration_years']);
 
         return [
             'id' => $s->id,
@@ -45,6 +45,7 @@ class StudentPresenter
                 'institution_id' => $a->institution_id,
                 'institution' => $a->institution?->name,
                 'institution_type' => $a->institution?->type,
+                'institution_country' => $a->institution?->country,
                 'course_id' => $a->course_id,
                 'course' => $a->course?->name,
                 'faculty' => $a->faculty ?? $a->course?->faculty,
@@ -54,6 +55,8 @@ class StudentPresenter
                 'admission_type' => $a->admission_type,
                 'jamb_admission_number' => $a->jamb_admission_number,
                 'acceptance_status' => $a->acceptance_status,
+                'school_id_number' => $a->school_id_number,
+                'current_level' => $a->current_level,
             ] : null,
             'claimed_at' => $s->claimed_at,
         ];

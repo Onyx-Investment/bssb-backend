@@ -7,7 +7,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Institution extends Model
 {
-    protected $fillable = ['name', 'acronym', 'type', 'category', 'state', 'approved'];
+    protected $fillable = ['name', 'acronym', 'type', 'category', 'state', 'country', 'country_code', 'website', 'approved'];
+
+    /** Outside Nigeria: country is set only for universities abroad. */
+    public function isAbroad(): bool
+    {
+        return (bool) $this->country;
+    }
 
     protected function casts(): array
     {

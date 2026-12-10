@@ -66,6 +66,8 @@ class AuthController extends Controller
             'other_names' => ['nullable', 'string', 'max:120', new PersonName],
             'email' => 'nullable|email|max:120|unique:users,email',
             'password' => ['required', 'confirmed', Password::min(8)->letters()->numbers()],
+            // New applicant, or an existing scholar continuing their scholarship.
+            'applicant_type' => 'nullable|in:new,existing',
         ]);
         $phone = $this->phone($r);
         if (User::where('phone', $phone)->exists()) {
@@ -92,7 +94,8 @@ class AuthController extends Controller
             'email' => $data['email'] ?? null,
             'claimed_at' => now(),
         ]);
-        Audit::log('student.registered', $student);
+        Audit::log('student.registered', $student, ['applicant_type' => $data['applicant_type'] ?? 'new']);
+        self::startApplication($student, $data['applicant_type'] ?? 'new');
 
         return response()->json($this->tokenResponse($user), 201);
     }
@@ -163,5 +166,21 @@ class AuthController extends Controller
             'token' => $user->createToken('student-portal', ['student'])->plainTextToken,
             'user' => $user->only(['id', 'name', 'phone', 'email', 'type']),
         ];
+    }
+
+    /** Opens the student's application as new or existing, if a programme is open; they can change it until they submit. */
+    public static function startApplication(Student $student, string $type): void
+    {
+        if (! \App\Models\ScholarshipProgramme::active('tertiary')) {
+            return;
+        }
+        try {
+            $app = app(\App\Services\ApplicationService::class)->draftFor($student);
+            if ($app->isEditable() && $app->applicant_type !== $type) {
+                $app->update(['applicant_type' => $type]);
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 }

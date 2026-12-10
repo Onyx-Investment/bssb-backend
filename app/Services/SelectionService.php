@@ -25,59 +25,53 @@ class SelectionService
     public function preview(ScholarshipProgramme $programme): array
     {
         $rules = $programme->selectionRules();
+        // Continuing scholars (already on the scholarship) are confirmed separately. Fresh students and students
+        // already in school who apply for the first time compete: the latter on their CGPA.
         $apps = Application::where('scholarship_programme_id', $programme->id)
             ->whereIn('status', [...self::POOL, 'awarded'])
-            ->with(['student:id,surname,first_name,other_names,gender,lga_id', 'student.lga:id,name', 'student.jambRecords:id,student_id,score',
-                'student.ssceRecords:id,student_id,subjects', 'student.scholarshipAdmission.institution:id,name,acronym,category,state', 'student.scholarshipAdmission.course:id,name'])
-            ->get();
+            ->with(['student:id,surname,first_name,other_names,gender,lga_id,source', 'student.lga:id,name', 'student.jambRecords:id,student_id,score',
+                'student.ssceRecords:id,student_id,subjects', 'student.scholarshipAdmission.institution:id,name,acronym,category,state,country', 'student.scholarshipAdmission.course:id,name', 'programme:id,session'])
+            ->get()
+            ->reject(fn (Application $a) => \App\Support\ContinuingScholars::isContinuing($a))
+            ->values();
+        $results = \App\Models\AcademicResult::whereIn('student_id', $apps->where('applicant_type', 'existing')->pluck('student_id'))
+            ->where('for_session', $programme->session)->whereIn('status', ['submitted', 'verified'])->get()->keyBy('student_id');
 
-        $ranked = $apps->map(function (Application $a) use ($rules) {
-            $m = MeritScore::for($a->student, $rules);
+        $ranked = $apps->map(function (Application $a) use ($rules, $results) {
+            $m = MeritScore::for($a->student, $rules, $a->applicant_type === 'existing' ? $results->get($a->student_id) : null);
 
-            return ['app' => $a, 'merit' => $m];
+            return ['app' => $a, 'merit' => $m, 'group' => $a->applicant_type === 'existing' ? 'in_school' : 'fresh'];
         })->sortBy([fn ($x, $y) => $y['merit']['score'] <=> $x['merit']['score'], fn ($x, $y) => ($y['merit']['jamb'] ?? 0) <=> ($x['merit']['jamb'] ?? 0)])->values();
 
         // Already-awarded students keep their place and count against the totals.
         $awarded = $ranked->filter(fn ($r) => $r['app']->status === 'awarded');
         $open = $ranked->reject(fn ($r) => $r['app']->status === 'awarded')->values();
-        $total = max(0, (int) $rules['total_awards'] - $awarded->count());
+        $lgas = Lga::orderBy('name')->get(['id', 'name']);
 
+        // Shared: one list for everyone. Separate: students already in school have their own places.
+        $separate = ($rules['in_school']['mode'] ?? 'shared') === 'separate';
+        $totalAll = (int) $rules['total_awards'];
+        $placesIn = $separate ? min($totalAll, max(0, (int) ($rules['in_school']['places'] ?? 0))) : 0;
+        $groups = $separate
+            ? ['fresh' => $totalAll - $placesIn, 'in_school' => $placesIn]
+            : ['all' => $totalAll];
         $chosen = [];
         $reason = [];
-        $lgas = Lga::orderBy('name')->get(['id', 'name']);
-        $quota = match ($rules['lga_quota']) {
-            'equal' => $lgas->mapWithKeys(fn ($l) => [$l->id => intdiv((int) $rules['total_awards'], max(1, $lgas->count()))])->all(),
-            'custom' => collect($rules['lga_quota_custom'])->mapWithKeys(fn ($n, $id) => [(int) $id => (int) $n])->all(),
-            default => [],
-        };
-        // Quota places already used by awarded students.
-        foreach ($awarded as $r) {
-            $lid = $r['app']->student->lga_id;
-            if (isset($quota[$lid])) {
-                $quota[$lid] = max(0, $quota[$lid] - 1);
-            }
+        foreach ($groups as $group => $places) {
+            $inGroup = fn ($r) => $group === 'all' || $r['group'] === $group;
+            [$c, $why] = $this->choose(
+                $open->filter($inGroup),
+                max(0, $places - $awarded->filter($inGroup)->count()),
+                $this->quota($rules, $lgas, $places, $totalAll),
+                $awarded->filter($inGroup),
+            );
+            $chosen += $c;
+            $reason += $why;
         }
-        // 1. Each LGA's best candidates up to its quota.
-        if ($quota) {
-            foreach ($open as $i => $r) {
-                $lid = $r['app']->student->lga_id;
-                if (count($chosen) < $total && ($quota[$lid] ?? 0) > 0) {
-                    $chosen[$i] = true;
-                    $reason[$i] = 'LGA quota';
-                    $quota[$lid]--;
-                }
-            }
-        }
-        // 2. Places left (an LGA with too few candidates, or no quota) go to the best remaining on merit.
-        foreach ($open as $i => $r) {
-            if (count($chosen) >= $total) {
-                break;
-            }
-            if (! isset($chosen[$i])) {
-                $chosen[$i] = true;
-                $reason[$i] = 'Merit';
-            }
-        }
+        $byGroup = $separate ? collect($groups)->map(fn ($places, $g) => [
+            'places' => $places,
+            'candidates' => $ranked->where('group', $g)->count(),
+        ])->all() : null;
 
         $rank = 0;
         $rows = $ranked->map(function ($r) use (&$rank, $open, $chosen, $reason) {
@@ -111,6 +105,11 @@ class SelectionService
                     'ssce_raw' => $r['merit']['ssce_raw'],
                     'bonus_points' => $r['merit']['bonus_points'],
                 ],
+                'group' => $r['group'],
+                'basis' => $r['merit']['basis'],
+                'cgpa' => $r['merit']['cgpa'],
+                'cgpa_scale' => $r['merit']['cgpa_scale'],
+                'cgpa_points' => $r['merit']['cgpa_points'],
                 'outcome' => $a->status === 'awarded' ? 'awarded' : ($i !== false && isset($chosen[$i]) ? 'selected' : 'reserve'),
                 'reason' => $a->status === 'awarded' ? 'Already awarded' : ($i !== false ? ($reason[$i] ?? null) : null),
             ];
@@ -132,8 +131,59 @@ class SelectionService
                 'selected' => $rows->whereIn('outcome', ['selected', 'awarded'])->count(),
                 'awarded' => $rows->where('outcome', 'awarded')->count(),
                 'awaiting_award' => $apps->where('status', 'selected')->count(),
+                'in_school_mode' => $separate ? 'separate' : 'shared',
+                'groups' => $byGroup,
             ],
         ];
+    }
+
+    /**
+     * Picks up to $total from $open (best first): each LGA's best up to its quota, then the best remaining on merit.
+     * Keys are positions in $open, so results from several groups can be merged.
+     *
+     * @return array{0: array<int, bool>, 1: array<int, string>}
+     */
+    private function choose(Collection $open, int $total, array $quota, Collection $awarded): array
+    {
+        $chosen = [];
+        $reason = [];
+        foreach ($awarded as $r) {
+            $lid = $r['app']->student->lga_id;
+            if (isset($quota[$lid])) {
+                $quota[$lid] = max(0, $quota[$lid] - 1);
+            }
+        }
+        if ($quota) {
+            foreach ($open as $i => $r) {
+                $lid = $r['app']->student->lga_id;
+                if (count($chosen) < $total && ($quota[$lid] ?? 0) > 0) {
+                    $chosen[$i] = true;
+                    $reason[$i] = 'LGA quota';
+                    $quota[$lid]--;
+                }
+            }
+        }
+        foreach ($open as $i => $r) {
+            if (count($chosen) >= $total) {
+                break;
+            }
+            if (! isset($chosen[$i])) {
+                $chosen[$i] = true;
+                $reason[$i] = 'Merit';
+            }
+        }
+
+        return [$chosen, $reason];
+    }
+
+    /** LGA quota for a group with $places out of $total places: equal shares, or the custom quota in proportion. */
+    private function quota(array $rules, Collection $lgas, int $places, int $total): array
+    {
+        return match ($rules['lga_quota']) {
+            'equal' => $lgas->mapWithKeys(fn ($l) => [$l->id => intdiv($places, max(1, $lgas->count()))])->all(),
+            'custom' => collect($rules['lga_quota_custom'])->mapWithKeys(fn ($n, $id) => [(int) $id => $total > 0 ? intdiv((int) $n * $places, $total) : 0])->all(),
+            default => [],
+        };
     }
 
     /** A supervisor confirms the preview: chosen applications become "selected", the rest go on the reserve list. */
@@ -158,6 +208,29 @@ class SelectionService
         Audit::log('selection.confirmed', $programme, $preview['summary']);
 
         return $preview['rows']->where('outcome', 'selected')->count();
+    }
+
+    /**
+     * Existing scholars whose application passed verification (including their current result) continue their
+     * scholarship: a senior officer confirms them and they are awarded for this session without ranking.
+     */
+    public function awardContinuing(ScholarshipProgramme $programme, array $ids, User $by): int
+    {
+        $apps = Application::where('scholarship_programme_id', $programme->id)->where('applicant_type', 'existing')
+            ->where('status', 'eligible')->whereIn('id', $ids)->get()
+            ->filter(fn (Application $a) => \App\Support\ContinuingScholars::isContinuing($a));
+        if ($apps->isEmpty()) {
+            throw ValidationException::withMessages(['applications' => 'None of these students is waiting to be confirmed.']);
+        }
+        DB::transaction(function () use ($apps, $by) {
+            foreach ($apps as $a) {
+                $a->forceFill(['awarded_by' => $by->id, 'awarded_at' => now(), 'selection_reason' => 'Continuing scholar'])->save();
+                $a->transition('awarded', 'Continuing scholar confirmed', $by);
+            }
+        });
+        Audit::log('selection.continuing_awarded', $programme, ['count' => $apps->count()]);
+
+        return $apps->count();
     }
 
     /** A different senior officer approves the selected list; those students are awarded. */

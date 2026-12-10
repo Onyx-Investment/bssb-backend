@@ -42,28 +42,43 @@ class EligibilityService
         if (($rules['min_age'] ?? null) && $s->age !== null && $s->age < $rules['min_age']) {
             $failed[] = "Younger than {$rules['min_age']}";
         }
-        if ($rules['max_age'] && $s->age !== null && $s->age > $rules['max_age']) {
+        // Already in school and applying for the first time: their CGPA must meet the minimum (continuing scholars
+        // below it are decided on by a supervisor instead).
+        if ($app->applicant_type === 'existing' && ! \App\Support\ContinuingScholars::isContinuing($app)) {
+            $res = \App\Models\AcademicResult::where('student_id', $s->id)->where('for_session', $app->programme->session)->where('status', 'verified')->first();
+            if ($res && ! $res->meets_minimum) {
+                $failed[] = 'CGPA '.number_format((float) $res->cgpa, 2).' is below the minimum of '.number_format((float) $res->minimum, 2);
+            }
+        }
+        if (! ($app->applicant_type === 'existing') && $rules['max_age'] && $s->age !== null && $s->age > $rules['max_age']) {
             $failed[] = "Older than {$rules['max_age']}";
         }
+        $existing = $app->applicant_type === 'existing';
+        $abroad = $s->studiesAbroad();
         $checks = $app->checks->keyBy('type');
-        foreach (array_keys(config('bsguss.checks')) as $type) {
+        foreach (\App\Support\Checks::for($app) as $type => $label) {
             if ($type === 'biometrics' && ! $rules['require_biometrics']) {
                 continue;
             }
             if (($checks[$type]->status ?? null) !== 'verified') {
-                $failed[] = config('bsguss.checks')[$type].' check is not verified';
+                $failed[] = $label.' check is not verified';
             }
         }
 
+        // Existing (continuing) students were admitted years ago: no JAMB or SSCE rules. Students abroad: no JAMB.
         $jamb = $s->jambRecords->sortByDesc('score')->first();
-        if (! $jamb) {
+        if ($existing || $abroad) {
+            // not applicable
+        } elseif (! $jamb) {
             $failed[] = 'No JAMB record';
         } elseif ($rules['min_jamb_score'] && (int) $jamb->score < $rules['min_jamb_score']) {
             $failed[] = "JAMB score below {$rules['min_jamb_score']}";
         }
 
         $sittings = $s->ssceRecords->filter(fn ($r) => in_array($r->exam_body, $rules['accepted_ssce_bodies'], true));
-        if ($sittings->isEmpty()) {
+        if ($existing) {
+            // not applicable
+        } elseif ($sittings->isEmpty()) {
             $failed[] = 'No accepted SSCE result';
         } else {
             if ($sittings->count() > $rules['max_ssce_sittings']) {
@@ -91,6 +106,10 @@ class EligibilityService
         if ($rules['require_admission']) {
             if (! $adm || ! $adm->institution) {
                 $failed[] = 'No admission record';
+            } elseif ($adm->institution->country) {
+                if (! \App\Support\AbroadSettings::allows($adm->institution)) {
+                    $failed[] = \App\Support\AbroadSettings::enabled() ? 'University abroad is not on the approved list' : 'Universities abroad are not covered by the scholarship';
+                }
             } else {
                 if (! $adm->institution->approved) {
                     $failed[] = 'Institution is not on the approved list';

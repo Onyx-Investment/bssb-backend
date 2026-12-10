@@ -29,7 +29,7 @@ class StoppageController extends Controller
 
     public function index(Request $r)
     {
-        $level = $r->query('level') === 'secondary' ? 'secondary' : 'tertiary';
+        $level = $r->query('level') === 'secondary' && \App\Support\Modules::secondary() ? 'secondary' : 'tertiary';
         $session = GraduationService::currentSession($level);
         $rows = $level === 'secondary' ? $this->secondaryRows($session) : $this->tertiaryRows($session);
 

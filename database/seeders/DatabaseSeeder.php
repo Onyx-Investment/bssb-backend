@@ -28,6 +28,9 @@ class DatabaseSeeder extends Seeder
         $this->secondaryProgramme();
         $this->documentTypes($programme);
         app(\App\Services\InstitutionCatalogue::class)->sync();
+        if (! app()->runningUnitTests()) {
+            $this->call(WorldUniversitiesSeeder::class); // about 10,000 rows: tests add the few they need
+        }
         $this->call(WardSeeder::class);
         $this->superAdmin();
     }
@@ -118,10 +121,23 @@ class DatabaseSeeder extends Seeder
                 ['key' => 'jamb_admission_number', 'label' => 'JAMB admission number', 'type' => 'text', 'required' => false],
             ], null],
             ['ADMISSION_LETTER', 'Admission letter', true, 'admission', [], 'Offer of admission from your institution.'],
+            ['CURRENT_RESULT', 'Current result (statement of result or transcript)', true, 'result', [], 'Your latest result showing your CGPA, signed or stamped by your institution.'],
+            ['SCHOOL_ID_CARD', 'School ID card', true, 'admission', [], 'Front of your current school identity card.'],
             ['SSCE_RESULT', 'WAEC / NECO / NABTEB result', true, 'ssce', [], 'Upload each sitting as one PDF if you have two.'],
             ['TESTIMONIAL', 'Secondary school testimonial', false, 'identity', [], null],
             ['NIN_SLIP', 'NIN slip', false, 'identity', [], 'Optional unless the Board requires it.'],
             ['GUARDIAN_CONSENT_FORM', 'Signed parent/guardian consent form', true, 'identity', [], 'Required if you are under 18.'],
+        ];
+        // Who each paper is for: new or existing (continuing) students, and whether students abroad need it.
+        $conditions = [
+            'GUARDIAN_CONSENT_FORM' => ['under_age' => 18],
+            'JAMB_RESULT' => ['applicant' => 'new', 'abroad' => false],
+            'JAMB_ADMISSION_LETTER' => ['applicant' => 'new', 'abroad' => false],
+            'ADMISSION_LETTER' => ['applicant' => 'new'],
+            'SSCE_RESULT' => ['applicant' => 'new'],
+            'TESTIMONIAL' => ['applicant' => 'new'],
+            'CURRENT_RESULT' => ['applicant' => 'existing'],
+            'SCHOOL_ID_CARD' => ['applicant' => 'existing'],
         ];
         foreach ($types as $i => [$code, $name, $required, $check, $schema, $desc]) {
             DocumentType::updateOrCreate(['code' => $code, 'scholarship_programme_id' => null], [
@@ -131,7 +147,7 @@ class DatabaseSeeder extends Seeder
                 'metadata_schema' => $schema,
                 'description' => $desc,
                 'sort_order' => ($i + 1) * 10,
-                'condition' => $code === 'GUARDIAN_CONSENT_FORM' ? ['under_age' => 18] : null,
+                'condition' => $conditions[$code] ?? null,
                 'active' => true,
             ]);
         }

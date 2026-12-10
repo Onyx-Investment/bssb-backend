@@ -18,6 +18,7 @@ use App\Models\Student;
 use App\Models\Ward;
 use App\Services\ApplicationService;
 use App\Services\OtpService;
+use App\Support\Audit;
 use App\Support\Normalizer;
 use App\Support\Settings;
 use App\Support\StudentPresenter;
@@ -74,13 +75,14 @@ class ApplicationController extends Controller
                 'id' => $app->id,
                 'reference' => $app->reference,
                 'status' => $app->status,
+                'applicant_type' => $app->applicant_type,
                 'editable' => $app->isEditable(),
                 'completed_steps' => $app->completed_steps ?? [],
                 'submitted_at' => $app->submitted_at,
                 'programme' => $app->programme->only(['name', 'session', 'closes_at']),
                 'checks' => $app->checks->map(fn ($c) => [
                     'type' => $c->type,
-                    'label' => config('bsguss.checks')[$c->type] ?? $c->type,
+                    'label' => \App\Support\Checks::label($c->type),
                     'status' => $c->status,
                     // Students only see reasons for corrections, not internal rejection notes.
                     'reason' => $c->status === 'needs_correction' ? $c->reason : null,
@@ -95,6 +97,9 @@ class ApplicationController extends Controller
             'consent' => $s->consents()->latest()->first()?->only(['guardian_name', 'relationship', 'phone', 'otp_verified_at']),
             'consent_required' => \App\Support\ConsentSettings::appliesTo($s),
             'payment_in_person' => \App\Support\DisbursementSettings::requirePresence(),
+            'abroad_mode' => \App\Support\AbroadSettings::mode(),
+            'result' => $this->resultState($s, $app),
+            'scholar' => \App\Support\ContinuingScholars::state($app),
             'appointment' => $appointment ? [
                 'id' => $appointment->id,
                 'centre_id' => $appointment->verification_centre_id,
@@ -113,6 +118,79 @@ class ApplicationController extends Controller
             'bank' => $s->bankAccount?->summary(),
             'bank_editable' => $this->bankEditable($app),
         ];
+    }
+
+    /**
+     * The student's result for the current session and whether one is due: existing students give it when they
+     * apply; scholars who were awarded in an earlier session give one each new session to keep being paid.
+     */
+    protected function resultState(Student $s, Application $app): array
+    {
+        ['due' => $due, 'can_submit' => $canSubmit, 'session' => $session, 'current' => $r] = \App\Services\AcademicResultService::dueFor($s, $app);
+        $inst = $s->scholarshipAdmission?->institution;
+        $scale = (float) ($r?->scale ?? \App\Support\AcademicStanding::settings()['minimums'][\App\Support\AcademicStanding::kindOf($inst)]['scale']);
+        $type = \App\Models\DocumentType::where('code', 'CURRENT_RESULT')->whereNull('scholarship_programme_id')->first();
+
+        return [
+            'session' => $session,
+            'due' => $due,
+            // Scholars already awarded send their result from the dashboard, outside the application form.
+            'can_submit' => $canSubmit,
+            'current' => $r?->summary(),
+            'document_type' => $type?->only(['id', 'code', 'name', 'description', 'required', 'metadata_schema']),
+            'school_id_number' => $s->scholarshipAdmission?->school_id_number,
+            'current_level' => $s->scholarshipAdmission?->current_level,
+            'kind' => \App\Support\AcademicStanding::kindOf($inst),
+            'scale' => $scale,
+            'minimum' => \App\Support\AcademicStanding::minimumOn($inst, $scale),
+        ];
+    }
+
+    /** New or existing (continuing) student. It can be changed until the application is submitted. */
+    public function saveType(Request $r)
+    {
+        [$s, $app] = $this->editable($r);
+        $data = $r->validate(['applicant_type' => 'required|in:new,existing', 'declared_scholar' => 'nullable|boolean']);
+        if ($data['applicant_type'] !== $app->applicant_type) {
+            $app->update(['applicant_type' => $data['applicant_type'], 'completed_steps' => array_values(array_diff($app->completed_steps ?? [], ['academic', 'admission', 'result']))]);
+            Audit::log('application.applicant_type', $app, ['type' => $data['applicant_type']]);
+        }
+        // Already in school: "I am already on the scholarship" (an officer confirms it), when the Board allows it.
+        if (array_key_exists('declared_scholar', $data) && $data['declared_scholar'] !== null) {
+            $declare = $app->applicant_type === 'existing' && $data['declared_scholar'] && \App\Support\ContinuingScholars::settings()['self_declared'];
+            $app->update(['scholar_claim' => $declare ? 'declared' : null, 'scholar_claim_by' => null, 'scholar_claim_at' => null]);
+        } elseif ($app->applicant_type !== 'existing') {
+            $app->update(['scholar_claim' => null]);
+        }
+
+        return $this->show($r);
+    }
+
+    /** Existing students' current result (CGPA) with the uploaded proof; also each new session for continuing scholars. */
+    public function saveResult(Request $r, \App\Services\AcademicResultService $results)
+    {
+        $s = $this->student($r);
+        $app = $this->draft($r, $s);
+        $state = $this->resultState($s, $app);
+        if (! $state['can_submit']) {
+            throw ValidationException::withMessages(['result' => $state['current'] && $state['current']['status'] === 'verified' ? 'Your result for this session has already been checked.' : 'No result is needed from you at the moment.']);
+        }
+        $data = $r->validate([
+            'school_id_number' => ['required', 'string', 'max:40', 'regex:/^[A-Za-z0-9\/\-\. ]+$/'],
+            'current_level' => 'required|string|max:20',
+            'result_session' => ['required', 'regex:/^\d{4}\/\d{4}$/'],
+            'cgpa' => 'required|numeric|min:0|max:10',
+            'scale' => 'required|numeric|in:4,5,7,10',
+        ], ['result_session.regex' => 'Write the session as two years with a slash, for example 2025/2026.', 'school_id_number.regex' => 'The school ID can only contain letters, digits, spaces and / - .']);
+        $results->submit($s, $data, $app);
+        if ($s->scholarshipAdmission) {
+            $s->scholarshipAdmission->update(['school_id_number' => strtoupper(trim($data['school_id_number'])), 'current_level' => $data['current_level']]);
+        }
+        if ($app->isEditable()) {
+            $app->markStep('result');
+        }
+
+        return $this->show($r);
     }
 
     /** The account can be added or changed while the application is open, or until the officer verifies the Bank account check. */
@@ -237,7 +315,9 @@ class ApplicationController extends Controller
     public function saveAcademic(Request $r)
     {
         [$s, $app] = $this->editable($r);
-        $data = $r->validate([
+        // Students admitted abroad sat no JAMB: only their SSCE is needed (JAMB is kept if they give it).
+        $withJamb = ! $s->studiesAbroad() || $r->filled('jamb.reg_no');
+        $rules = [
             'jamb.reg_no' => ['required', new JambRegNo],
             'jamb.exam_year' => 'required|integer|min:2015|max:'.(date('Y') + 1),
             'jamb.score' => 'required|integer|min:0|max:400',
@@ -256,7 +336,11 @@ class ApplicationController extends Controller
             'ssce.*.subjects' => 'required|array|min:5|max:10',
             'ssce.*.subjects.*.subject' => 'required|string|max:60',
             'ssce.*.subjects.*.grade' => 'required|in:A1,B2,B3,C4,C5,C6,D7,E8,F9,AR,ABS',
-        ]);
+        ];
+        if (! $withJamb) {
+            $rules = array_filter($rules, fn ($k) => ! str_starts_with($k, 'jamb.'), ARRAY_FILTER_USE_KEY);
+        }
+        $data = $r->validate($rules);
         // No subject twice in the same exam (ignoring case and spacing). Each sitting is checked on its own.
         $dupes = [];
         foreach ($data['ssce'] as $i => $sitting) {
@@ -281,25 +365,27 @@ class ApplicationController extends Controller
             throw ValidationException::withMessages($dupes);
         }
 
-        $reg = Normalizer::examNumber($data['jamb']['reg_no']);
-        $taken = JambRecord::where('reg_no', $reg)->where('student_id', '!=', $s->id)->exists();
+        $reg = $withJamb ? Normalizer::examNumber($data['jamb']['reg_no']) : null;
+        $taken = $reg && JambRecord::where('reg_no', $reg)->where('student_id', '!=', $s->id)->exists();
         if ($taken) {
             throw ValidationException::withMessages(['jamb.reg_no' => 'This JAMB number belongs to another record. If it is yours, contact a verification centre.']);
         }
 
-        DB::transaction(function () use ($s, $data, $reg) {
-            $existing = $s->jambRecords()->first();
-            $jamb = array_merge($data['jamb'], [
-                'reg_no' => $reg,
-                'first_choice_institution' => Institution::find($data['jamb']['first_choice_institution_id'])?->name,
-                'second_choice_institution' => isset($data['jamb']['second_choice_institution_id']) ? Institution::find($data['jamb']['second_choice_institution_id'])?->name : null,
-                'second_choice_institution_id' => $data['jamb']['second_choice_institution_id'] ?? null,
-                'second_choice_course' => $data['jamb']['second_choice_course'] ?? null,
-            ]);
-            if ($existing && $s->source === Student::SOURCE_LEGACY && $existing->reg_no !== $reg) {
-                throw ValidationException::withMessages(['jamb.reg_no' => 'Your JAMB number came from the register. Raise a correction request to change it.']);
+        DB::transaction(function () use ($s, $data, $reg, $withJamb) {
+            if ($withJamb) {
+                $existing = $s->jambRecords()->first();
+                $jamb = array_merge($data['jamb'], [
+                    'reg_no' => $reg,
+                    'first_choice_institution' => Institution::find($data['jamb']['first_choice_institution_id'])?->name,
+                    'second_choice_institution' => isset($data['jamb']['second_choice_institution_id']) ? Institution::find($data['jamb']['second_choice_institution_id'])?->name : null,
+                    'second_choice_institution_id' => $data['jamb']['second_choice_institution_id'] ?? null,
+                    'second_choice_course' => $data['jamb']['second_choice_course'] ?? null,
+                ]);
+                if ($existing && $s->source === Student::SOURCE_LEGACY && $existing->reg_no !== $reg) {
+                    throw ValidationException::withMessages(['jamb.reg_no' => 'Your JAMB number came from the register. Raise a correction request to change it.']);
+                }
+                $existing ? $existing->update($jamb) : $s->jambRecords()->create($jamb);
             }
-            $existing ? $existing->update($jamb) : $s->jambRecords()->create($jamb);
 
             $s->ssceRecords()->delete();
             foreach ($data['ssce'] as $sitting) {
@@ -316,15 +402,33 @@ class ApplicationController extends Controller
     public function saveAdmission(Request $r)
     {
         [$s, $app] = $this->editable($r);
+        $existing = $app->applicant_type === 'existing';
+        $abroad = (bool) Institution::whereKey($r->input('institution_id'))->value('country');
         $data = $r->validate([
             'institution_id' => ['required', $this->openInstitution()],
             'course_id' => ['nullable', Rule::exists('courses', 'id')->where('approved', true)],
             'course_name' => 'nullable|string|max:200',
             'admission_session' => ['required', 'regex:/^\d{4}\/\d{4}$/'],
-            'admission_type' => 'required|in:UTME,DE,other',
+            // Students abroad and existing students have no JAMB admission.
+            'admission_type' => ($existing || $abroad ? 'nullable' : 'required').'|in:UTME,DE,other',
             'jamb_admission_number' => ['nullable', 'string', 'max:30', 'regex:/^[A-Za-z0-9\/\-]+$/'],
-            'acceptance_status' => 'required|in:accepted,pending',
-        ], ['admission_session.regex' => 'Write the session as two years with a slash, for example 2026/2027.', 'jamb_admission_number.regex' => 'The admission number can only contain letters, digits, / and -.']);
+            'acceptance_status' => ($existing ? 'nullable' : 'required').'|in:accepted,pending',
+            'school_id_number' => [$existing ? 'required' : 'nullable', 'string', 'max:40', 'regex:/^[A-Za-z0-9\/\-\. ]+$/'],
+            'current_level' => ($existing ? 'required' : 'nullable').'|string|max:20',
+        ], [
+            'admission_session.regex' => 'Write the session as two years with a slash, for example 2026/2027.',
+            'jamb_admission_number.regex' => 'The admission number can only contain letters, digits, / and -.',
+            'school_id_number.regex' => 'The school ID can only contain letters, digits, spaces and / - .',
+            'school_id_number.required' => 'Enter your school ID (matriculation) number.',
+        ]);
+        $data['admission_type'] ??= 'other';
+        $data['acceptance_status'] ??= 'accepted';
+        if (! empty($data['school_id_number'])) {
+            $data['school_id_number'] = strtoupper(trim($data['school_id_number']));
+        }
+        if ($abroad) {
+            $data['jamb_admission_number'] = null;
+        }
         // Pick from the approved courses where the Board has listed them; otherwise type the course in.
         $listed = Course::where('institution_id', $data['institution_id'])->where('approved', true)->exists();
         if ($listed) {
@@ -449,7 +553,12 @@ class ApplicationController extends Controller
     {
         return function (string $attribute, mixed $value, \Closure $fail) {
             $i = Institution::find($value);
-            if (! $i || ! $i->approved) {
+            if ($i && $i->country) {
+                // A university abroad: allowed by the Studying abroad setting (approved list, or any university).
+                if (! \App\Support\AbroadSettings::allows($i)) {
+                    $fail(\App\Support\AbroadSettings::enabled() ? 'This university abroad is not on the Board\'s approved list.' : 'The scholarship does not currently cover universities abroad.');
+                }
+            } elseif (! $i || ! $i->approved) {
                 $fail('Choose an institution from the list.');
             } elseif (! in_array($i->category, Settings::enabledCategories(), true)) {
                 $fail('The scholarship does not currently cover '.strtolower(Settings::CATEGORIES[$i->category]).'.');

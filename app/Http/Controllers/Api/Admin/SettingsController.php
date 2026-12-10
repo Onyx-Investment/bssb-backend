@@ -99,7 +99,7 @@ class SettingsController extends Controller
             'required' => 'boolean',
             'active' => 'boolean',
             'sort_order' => 'integer',
-            'verified_by_check' => 'nullable|in:'.implode(',', array_keys(config('bsguss.checks'))),
+            'verified_by_check' => 'nullable|in:'.implode(',', array_keys(\App\Support\Checks::labels())),
             'condition' => 'nullable|array',
             'metadata_schema' => 'nullable|array',
             'metadata_schema.*.key' => 'required|string|max:40',
@@ -118,7 +118,16 @@ class SettingsController extends Controller
     // ----- Institutions and courses -----
     public function institutions(Request $r)
     {
-        return Institution::withCount('courses')
+        if ($r->boolean('abroad')) {
+            return Institution::whereNotNull('country')
+                ->when($r->country, fn ($q) => $q->where('country_code', $r->country))
+                ->when($r->approved !== null && $r->approved !== '', fn ($q) => $q->where('approved', $r->boolean('approved')))
+                ->when($r->q, fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$r->q}%")->orWhere('country', 'like', "{$r->q}%")))
+                ->orderByDesc('approved')->orderBy('country')->orderBy('name')
+                ->paginate(50, ['id', 'name', 'country', 'country_code', 'website', 'approved']);
+        }
+
+        return Institution::withCount('courses')->whereNull('country')
             ->when($r->q, fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$r->q}%")->orWhere('acronym', 'like', "%{$r->q}%")->orWhere('state', 'like', "%{$r->q}%")))
             ->when($r->category, fn ($q) => $q->where('category', $r->category))
             ->when($r->type, fn ($q) => $q->where('type', $r->type))
@@ -129,7 +138,7 @@ class SettingsController extends Controller
     public function institutionCategories()
     {
         $on = Settings::enabledCategories();
-        $counts = Institution::where('approved', true)->selectRaw('category, count(*) c')->groupBy('category')->pluck('c', 'category');
+        $counts = Institution::where('approved', true)->whereNull('country')->selectRaw('category, count(*) c')->groupBy('category')->pluck('c', 'category');
 
         return collect(Settings::CATEGORIES)->map(fn ($label, $key) => [
             'key' => $key, 'label' => $label, 'enabled' => in_array($key, $on, true), 'count' => (int) ($counts[$key] ?? 0),
@@ -151,8 +160,82 @@ class SettingsController extends Controller
         return $this->institutionCategories();
     }
 
+    /** Universities abroad: the Board's approved list (used when Studying abroad is set to "approved list"). */
+    public function abroadCountries()
+    {
+        return Institution::whereNotNull('country')
+            ->selectRaw('country_code as code, max(country) as name, count(*) as total, sum(approved) as approved')
+            ->groupBy('country_code')->orderBy('name')->get()
+            ->map(fn ($c) => ['code' => $c->code, 'name' => $c->name, 'total' => (int) $c->total, 'approved' => (int) $c->approved]);
+    }
+
+    public function approveAbroad(Request $r)
+    {
+        $data = $r->validate(['ids' => 'required|array|min:1|max:500', 'ids.*' => 'integer', 'approved' => 'required|boolean']);
+        $n = Institution::whereNotNull('country')->whereIn('id', $data['ids'])->update(['approved' => $data['approved'], 'updated_at' => now()]);
+        Audit::log($data['approved'] ? 'settings.abroad_approved' : 'settings.abroad_unapproved', null, ['ids' => $data['ids'], 'count' => $n]);
+
+        return ['updated' => $n] + \App\Support\AbroadSettings::settings();
+    }
+
+    /** A university abroad that is not on the world list, added by the Board (approved). */
+    public function addAbroad(Request $r)
+    {
+        $data = $r->validate([
+            'name' => ['required', 'string', 'max:190', Rule::unique('institutions', 'name')],
+            'country' => 'required|string|max:80',
+            'country_code' => 'required|alpha|size:2',
+            'website' => 'nullable|url|max:200',
+        ]);
+        $i = Institution::create($data + ['country_code' => strtoupper($data['country_code']), 'type' => 'foreign', 'category' => 'university', 'approved' => true]);
+        Audit::log('settings.abroad_added', $i);
+
+        return $i;
+    }
+
+    public function saveAbroadMode(Request $r)
+    {
+        $data = $r->validate(['mode' => 'required|in:'.implode(',', \App\Support\AbroadSettings::MODES)]);
+        $old = \App\Support\AbroadSettings::mode();
+        $new = \App\Support\AbroadSettings::save($data['mode']);
+        Audit::log('settings.abroad_mode', null, ['old' => $old, 'new' => $data['mode']]);
+
+        return $new;
+    }
+
+    public function saveContinuingScholars(Request $r)
+    {
+        $data = $r->validate(['automatic' => 'required|boolean', 'self_declared' => 'required|boolean']);
+        $old = \App\Support\ContinuingScholars::settings();
+        $new = \App\Support\ContinuingScholars::save($data['automatic'], $data['self_declared']);
+        Audit::log('settings.continuing_scholars', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
+    }
+
+    public function saveAcademicStanding(Request $r)
+    {
+        $rules = ['required' => 'required|boolean'];
+        foreach (array_keys(\App\Support\AcademicStanding::KINDS) as $k) {
+            $rules["minimums.$k.min"] = 'required|numeric|min:0|max:10';
+            $rules["minimums.$k.scale"] = 'required|numeric|in:4,5,7,10';
+        }
+        $data = $r->validate($rules);
+        foreach ($data['minimums'] as $k => $v) {
+            if ((float) $v['min'] > (float) $v['scale']) {
+                throw ValidationException::withMessages(["minimums.$k.min" => 'The minimum cannot be higher than the grading scale.']);
+            }
+        }
+        $old = \App\Support\AcademicStanding::settings();
+        $new = \App\Support\AcademicStanding::save($data['required'], $data['minimums']);
+        Audit::log('settings.academic_standing', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
+    }
+
     public function saveInstitution(Request $r, ?Institution $institution = null)
     {
+        abort_if($institution?->country, 422, 'Universities abroad are approved on the Universities abroad list.');
         $data = $r->validate([
             'name' => ['required', 'string', 'max:200', Rule::unique('institutions', 'name')->ignore($institution?->id)],
             'acronym' => 'nullable|string|max:20',
@@ -257,6 +340,10 @@ class SettingsController extends Controller
             'bank_accounts' => \App\Services\Banking\BankAccountService::settings(),
             'guardian_consent' => \App\Support\ConsentSettings::settings(),
             'disbursement' => \App\Support\DisbursementSettings::settings(),
+            'modules' => \App\Support\Modules::settings(),
+            'abroad' => \App\Support\AbroadSettings::settings(),
+            'academic_standing' => \App\Support\AcademicStanding::settings() + ['kinds' => \App\Support\AcademicStanding::KINDS],
+            'continuing_scholars' => \App\Support\ContinuingScholars::settings(),
             'portal_fee' => \App\Services\PortalFeeService::settings(),
             'paystack' => [
                 'transfers_enabled' => \App\Support\Integrations::transfersEnabled(),
@@ -421,6 +508,16 @@ class SettingsController extends Controller
         $old = \App\Support\DisbursementSettings::settings();
         $new = \App\Support\DisbursementSettings::save($data['require_presence']);
         Audit::log('settings.disbursement', null, ['old' => $old, 'new' => $new]);
+
+        return $new;
+    }
+
+    public function saveModules(Request $r)
+    {
+        $data = $r->validate(['secondary' => 'required|boolean']);
+        $old = \App\Support\Modules::settings();
+        $new = \App\Support\Modules::save($data);
+        Audit::log('settings.modules', null, ['old' => $old, 'new' => $new]);
 
         return $new;
     }

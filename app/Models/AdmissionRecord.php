@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class AdmissionRecord extends Model
 {
-    protected $fillable = ['student_id', 'institution_id', 'course_id', 'faculty', 'department', 'admission_session', 'admission_type', 'jamb_admission_number', 'acceptance_status', 'is_scholarship_admission'];
+    protected $fillable = ['student_id', 'institution_id', 'course_id', 'faculty', 'department', 'admission_session', 'admission_type', 'jamb_admission_number', 'school_id_number', 'current_level', 'acceptance_status', 'is_scholarship_admission'];
 
     protected function casts(): array
     {

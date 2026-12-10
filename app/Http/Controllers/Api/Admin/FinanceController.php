@@ -55,7 +55,7 @@ class FinanceController extends Controller
 
     public function createRound(Request $r)
     {
-        $data = $r->validate($this->roundRules() + ['level' => 'nullable|in:tertiary,secondary']);
+        $data = $r->validate($this->roundRules() + ['level' => 'nullable|in:'.(\App\Support\Modules::secondary() ? 'tertiary,secondary' : 'tertiary')]);
         $level = $data['level'] ?? 'tertiary';
         unset($data['level']);
         if (empty($data['pay_to'])) {
@@ -66,7 +66,7 @@ class FinanceController extends Controller
         Audit::log('finance.round_created', $round, $data);
         $added = $this->finance->addAwardedStudents($round);
 
-        return response()->json(['round' => $round, 'added' => $added, 'past_final_session' => $this->finance->lastStopped], 201);
+        return response()->json(['round' => $round, 'added' => $added, 'past_final_session' => $this->finance->lastStopped] + $this->finance->lastHeldForResult, 201);
     }
 
     public function updateRound(Request $r, PaymentRound $round)
@@ -134,7 +134,7 @@ class FinanceController extends Controller
     {
         $added = $this->finance->addAwardedStudents($round);
 
-        return ['added' => $added, 'past_final_session' => $this->finance->lastStopped];
+        return ['added' => $added, 'past_final_session' => $this->finance->lastStopped] + $this->finance->lastHeldForResult;
     }
 
     public function setAmount(Request $r, Payment $payment)

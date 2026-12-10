@@ -66,6 +66,8 @@ class GraduationTest extends TestCase
 
     public function test_rounds_pay_continuing_students_and_stop_after_the_final_session(): void
     {
+        // This test is about the final session; results (CGPA) for continuing students are tested in ContinuingStudentsTest.
+        \App\Support\AcademicStanding::save(false, []);
         $current = ScholarshipProgramme::active('tertiary'); // 2026/2027
         $old = ScholarshipProgramme::create(['name' => 'Tertiary 2024', 'code' => 'T2024', 'level' => 'tertiary', 'year' => 2024, 'session' => '2023/2024', 'is_active' => false]);
         $older = ScholarshipProgramme::create(['name' => 'Tertiary 2023', 'code' => 'T2023', 'level' => 'tertiary', 'year' => 2023, 'session' => '2022/2023', 'is_active' => false]);

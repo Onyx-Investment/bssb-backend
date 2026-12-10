@@ -38,6 +38,10 @@ class ScholarshipProgramme extends Model
         'total_awards' => 200,
         'lga_quota' => 'equal', // none | equal | custom
         'lga_quota_custom' => [], // lga_id => places
+        // Students already in school applying for the first time, ranked on their CGPA:
+        //   shared   — on the same merit list as fresh students (CGPA turned into the same score);
+        //   separate — their own number of places, out of total_awards.
+        'in_school' => ['mode' => 'shared', 'places' => 0],
         'priorities' => [
             'female' => ['enabled' => false, 'points' => 5],
             'courses' => ['enabled' => false, 'points' => 5, 'list' => ['Medicine and Surgery', 'Nursing Science', 'Pharmacy', 'Medical Laboratory Science']],

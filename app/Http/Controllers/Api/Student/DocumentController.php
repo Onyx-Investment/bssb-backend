@@ -33,7 +33,10 @@ class DocumentController extends Controller
     {
         $s = $this->student($r);
         $app = $this->draft($r, $s);
-        if (! $app->isEditable()) {
+        // A continuing scholar's current result can be sent while the application is locked (each new session).
+        $resultUpload = (int) $r->input('document_type_id') === (int) DocumentType::where('code', 'CURRENT_RESULT')->whereNull('scholarship_programme_id')->value('id')
+            && \App\Services\AcademicResultService::dueFor($s, $app)['can_submit'];
+        if (! $app->isEditable() && ! $resultUpload) {
             throw ValidationException::withMessages(['status' => 'Your application is locked. Documents can only be changed if an officer asks for a correction.']);
         }
         $cfg = config('bsguss.documents');
@@ -46,7 +49,7 @@ class DocumentController extends Controller
         $this->docs->store($s, $type, $r->file('file'), $r->input('metadata', []), $app->id);
 
         $requiredIds = $this->apps->documentTypesFor($s, $app->programme)->where('required', true)->pluck('id');
-        if ($requiredIds->diff($s->documents()->pluck('document_type_id'))->isEmpty()) {
+        if ($app->isEditable() && $requiredIds->diff($s->documents()->pluck('document_type_id'))->isEmpty()) {
             $app->markStep('documents');
         }
 

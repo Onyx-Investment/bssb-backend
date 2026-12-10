@@ -51,6 +51,7 @@ class AuthController extends Controller
         return [
             'user' => $u->only(['id', 'name', 'phone', 'email']),
             'roles' => $u->getRoleNames(),
+            'modules' => \App\Support\Modules::settings(),
             'scopes' => [
                 'lgas' => $u->scopes->whereNotNull('lga_id')->map(fn ($s) => ['id' => $s->lga_id, 'name' => $s->lga?->name])->values(),
                 'centres' => $u->scopes->whereNotNull('verification_centre_id')->map(fn ($s) => ['id' => $s->verification_centre_id, 'name' => $s->centre?->name])->values(),

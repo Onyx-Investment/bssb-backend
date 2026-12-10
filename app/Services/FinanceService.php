@@ -23,6 +23,9 @@ class FinanceService
     /** Students left out of the last add because their final session is over. */
     public int $lastStopped = 0;
 
+    /** Continuing scholars left out of the last "add students" because their result is missing, unchecked or below the minimum. */
+    public array $lastHeldForResult = ['awaiting_result' => 0, 'below_minimum' => 0];
+
     /** Programmes of the same scheme up to the round's session: students awarded in earlier sessions are paid until they finish. */
     private function programmeIdsUpTo(PaymentRound $round): array
     {
@@ -47,6 +50,7 @@ class FinanceService
             ->unique('student_id'); // the latest award of each student
         [$apps, $stopped] = $apps->partition(fn (Application $a) => GraduationService::payableIn(GraduationService::forApplication($a)['final_start'], $round->programme->session));
         $this->lastStopped = $stopped->count();
+        [$apps, $this->lastHeldForResult] = $this->withAcceptableResults($apps, $round->programme->session);
         DB::transaction(function () use ($apps, $round) {
             foreach ($apps as $a) {
                 Payment::create([
@@ -58,9 +62,41 @@ class FinanceService
                 ]);
             }
         });
-        Audit::log('finance.students_added', $round, ['count' => $apps->count(), 'past_final_session' => $this->lastStopped]);
+        Audit::log('finance.students_added', $round, ['count' => $apps->count(), 'past_final_session' => $this->lastStopped] + $this->lastHeldForResult);
 
         return $apps->count();
+    }
+
+    /**
+     * Continuing scholars (existing students, or awarded in an earlier session) are paid in a session only with a
+     * checked result for it that meets the minimum CGPA, or a supervisor's decision to let them continue.
+     * Students in their first session of award need no result. Switched off in Settings → CGPA to continue.
+     *
+     * @return array{0: \Illuminate\Support\Collection, 1: array{awaiting_result: int, below_minimum: int}}
+     */
+    public function withAcceptableResults(\Illuminate\Support\Collection $apps, string $session): array
+    {
+        $held = ['awaiting_result' => 0, 'below_minimum' => 0];
+        if (! \App\Support\AcademicStanding::required() || $apps->isEmpty()) {
+            return [$apps, $held];
+        }
+        $results = \App\Models\AcademicResult::whereIn('student_id', $apps->pluck('student_id'))->where('for_session', $session)->get()->keyBy('student_id');
+        $keep = $apps->filter(function (Application $a) use ($session, $results, &$held) {
+            $continuing = $a->applicant_type === 'existing' || $a->programme?->session !== $session;
+            if (! $continuing) {
+                return true;
+            }
+            $r = $results->get($a->student_id);
+            if ($r?->allowsPayment()) {
+                return true;
+            }
+            $in = $r && in_array($r->standing(), ['below_minimum', 'discontinued'], true) ? 'below_minimum' : 'awaiting_result';
+            $held[$in]++;
+
+            return false;
+        });
+
+        return [$keep->values(), $held];
     }
 
     /** Payment round "pay to" choices for secondary students. */

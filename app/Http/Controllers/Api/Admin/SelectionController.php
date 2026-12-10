@@ -32,7 +32,43 @@ class SelectionController extends Controller
             'summary' => $preview['summary'],
             'by_lga' => $preview['by_lga'],
             'rows' => $preview['rows']->values(),
+            'continuing' => $this->continuing($p),
         ];
+    }
+
+    /** Existing scholars in this session: waiting for confirmation (eligible), confirmed (awarded) or still being checked. */
+    private function continuing(ScholarshipProgramme $p): array
+    {
+        // Continuing scholars, and students already in school who say they are and are waiting for an officer.
+        $apps = \App\Models\Application::where('scholarship_programme_id', $p->id)->where('applicant_type', 'existing')
+            ->whereNotIn('status', ['draft', 'withdrawn'])
+            ->with(['student:id,surname,first_name,other_names,lga_id,source', 'student.lga:id,name', 'student.scholarshipAdmission.institution:id,name,acronym,country', 'programme:id,session'])
+            ->orderBy('id')->get()
+            ->filter(fn ($a) => \App\Support\ContinuingScholars::isContinuing($a) || $a->scholar_claim === 'declared')->values();
+        $results = \App\Models\AcademicResult::whereIn('student_id', $apps->pluck('student_id'))->where('for_session', $p->session)->get()->keyBy('student_id');
+
+        return [
+            'counts' => ['claims' => $apps->filter(fn ($a) => ! \App\Support\ContinuingScholars::isContinuing($a))->count(),
+                'waiting' => $apps->filter(fn ($a) => $a->status === 'eligible' && \App\Support\ContinuingScholars::isContinuing($a))->count(), 'awarded' => $apps->where('status', 'awarded')->count(), 'in_review' => $apps->whereNotIn('status', ['eligible', 'awarded'])->count()],
+            'rows' => $apps->map(fn ($a) => [
+                'application_id' => $a->id, 'reference' => $a->reference, 'status' => $a->status,
+                'continuing' => \App\Support\ContinuingScholars::isContinuing($a),
+                'continuing_reason' => \App\Support\ContinuingScholars::reason($a),
+                'claim' => $a->scholar_claim,
+                'name' => $a->student->full_name, 'lga' => $a->student->lga?->name,
+                'institution' => $a->student->scholarshipAdmission?->institution?->name,
+                'abroad' => (bool) $a->student->scholarshipAdmission?->institution?->country,
+                'school_id_number' => $a->student->scholarshipAdmission?->school_id_number,
+                'result' => ($res = $results->get($a->student_id)) ? ['cgpa' => (float) $res->cgpa, 'scale' => (float) $res->scale, 'standing' => $res->standing()] : null,
+            ])->values(),
+        ];
+    }
+
+    public function awardContinuing(Request $r)
+    {
+        $data = $r->validate(['application_ids' => 'required|array|min:1', 'application_ids.*' => 'integer']);
+
+        return ['awarded' => $this->selection->awardContinuing($this->programme(), $data['application_ids'], $r->user())];
     }
 
     public function rules()
@@ -59,7 +95,13 @@ class SelectionController extends Controller
             'priorities.courses.list.*' => 'string|max:150',
             'priorities.bauchi_institution.enabled' => 'boolean',
             'priorities.bauchi_institution.points' => 'numeric|min:0|max:50',
+            'in_school.mode' => 'nullable|in:shared,separate',
+            'in_school.places' => 'nullable|integer|min:0|max:100000',
         ]);
+        $data['in_school'] = ['mode' => $data['in_school']['mode'] ?? 'shared', 'places' => (int) ($data['in_school']['places'] ?? 0)];
+        if ($data['in_school']['mode'] === 'separate' && $data['in_school']['places'] > $data['total_awards']) {
+            throw ValidationException::withMessages(['in_school.places' => 'Places for students already in school cannot be more than the number of awards.']);
+        }
         if ((float) $data['jamb_weight'] + (float) $data['ssce_weight'] != 100) {
             throw ValidationException::withMessages(['jamb_weight' => 'The JAMB and SSCE weights must add up to 100.']);
         }
@@ -94,6 +136,7 @@ class SelectionController extends Controller
             'total_awards' => (int) $rules['total_awards'],
             'jamb_weight' => (float) $rules['jamb_weight'],
             'ssce_weight' => (float) $rules['ssce_weight'],
+            'in_school' => ['mode' => $rules['in_school']['mode'] ?? 'shared', 'places' => (int) ($rules['in_school']['places'] ?? 0)],
             // An equal split with fewer awards than LGAs guarantees nothing, so it reads as merit only.
             'lga_quota' => $rules['lga_quota'] === 'equal' && (int) $rules['total_awards'] < Lga::count() ? 'none' : $rules['lga_quota'],
             'min_jamb_score' => $elig['min_jamb_score'] ?? null,

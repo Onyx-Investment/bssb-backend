@@ -22,6 +22,7 @@ Route::middleware('throttle:api')->group(function () {
     Route::get('banks', [LookupController::class, 'banks']);
     Route::get('lgas', [LookupController::class, 'lgas']);
     Route::get('institutions', [LookupController::class, 'institutions']);
+    Route::get('institutions/abroad/countries', [LookupController::class, 'abroadCountries']);
     Route::get('institutions/{institution}/courses', [LookupController::class, 'courses']);
     Route::get('centres', [LookupController::class, 'centres']);
     Route::get('centres/{centre}/slots', [LookupController::class, 'slots']);
@@ -59,6 +60,8 @@ Route::middleware('throttle:api')->group(function () {
             Route::put('application/personal', [Student\ApplicationController::class, 'savePersonal']);
             Route::put('application/academic', [Student\ApplicationController::class, 'saveAcademic']);
             Route::put('application/admission', [Student\ApplicationController::class, 'saveAdmission']);
+            Route::put('application/type', [Student\ApplicationController::class, 'saveType']);
+            Route::post('application/result', [Student\ApplicationController::class, 'saveResult'])->middleware('throttle:20,1');
             Route::put('application/bank', [Student\ApplicationController::class, 'saveBank']);
             Route::post('application/bank/lookup', [Student\ApplicationController::class, 'lookupBank'])->middleware('throttle:30,1');
             Route::post('application/consent', [Student\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
@@ -130,6 +133,7 @@ Route::middleware('throttle:api')->group(function () {
                 Route::get('cases/officers', [Admin\CaseController::class, 'officers']);
                 Route::get('cases/{application}', [Admin\CaseController::class, 'show']);
                 Route::put('cases/{application}/checks/{type}', [Admin\CaseController::class, 'setCheck']);
+                Route::post('cases/{application}/scholar-claim', [Admin\CaseController::class, 'scholarClaim']);
                 Route::put('cases/{application}/bank', [Admin\CaseController::class, 'saveBank']);
                 Route::put('documents/{document}/review', [Admin\CaseController::class, 'reviewDocument']);
                 Route::put('faces/{capture}/review', [Admin\CaseController::class, 'reviewFace']);
@@ -161,6 +165,8 @@ Route::middleware('throttle:api')->group(function () {
                     Route::put('personal', [Admin\Assisted\ApplicationController::class, 'savePersonal']);
                     Route::put('academic', [Admin\Assisted\ApplicationController::class, 'saveAcademic']);
                     Route::put('admission', [Admin\Assisted\ApplicationController::class, 'saveAdmission']);
+                    Route::put('type', [Admin\Assisted\ApplicationController::class, 'saveType']);
+                    Route::post('result', [Admin\Assisted\ApplicationController::class, 'saveResult']);
                     Route::put('bank', [Admin\Assisted\ApplicationController::class, 'saveBank']);
                     Route::post('consent', [Admin\Assisted\ApplicationController::class, 'consentStart'])->middleware('throttle:sensitive');
                     Route::post('consent/verify', [Admin\Assisted\ApplicationController::class, 'consentVerify']);
@@ -193,8 +199,18 @@ Route::middleware('throttle:api')->group(function () {
             });
 
             // Settings
+            // Results (CGPA) of continuing scholars: officers confirm them, supervisors decide on those below the minimum
+            Route::prefix('results')->group(function () {
+                Route::get('/', [Admin\ResultsController::class, 'index'])->middleware('role:verification_officer|supervisor|super_admin|executive|finance_officer');
+                Route::middleware('role:verification_officer|supervisor|super_admin')->group(function () {
+                    Route::post('{result}/verify', [Admin\ResultsController::class, 'verify']);
+                    Route::post('{result}/reject', [Admin\ResultsController::class, 'reject']);
+                });
+                Route::post('{result}/decide', [Admin\ResultsController::class, 'decide'])->middleware('role:supervisor|super_admin|executive');
+            });
+
             // Secondary school scholarship (indigent pupils)
-            Route::prefix('secondary')->group(function () {
+            Route::prefix('secondary')->middleware('module:secondary')->group(function () {
                 Route::middleware('role:verification_officer|indigene_officer|biometric_officer|supervisor|super_admin|executive|finance_officer')->group(function () {
                     Route::get('options', [Admin\Secondary\PupilController::class, 'options']);
                     Route::get('stats', [Admin\Secondary\PupilController::class, 'stats']);
@@ -246,6 +262,7 @@ Route::middleware('throttle:api')->group(function () {
             Route::put('selection/rules', [Admin\SelectionController::class, 'saveRules'])->middleware('role:super_admin');
             Route::post('selection/confirm', [Admin\SelectionController::class, 'confirm'])->middleware('role:supervisor|super_admin');
             Route::post('selection/approve', [Admin\SelectionController::class, 'approve'])->middleware('role:executive|super_admin');
+            Route::post('selection/continuing', [Admin\SelectionController::class, 'awardContinuing'])->middleware('role:supervisor|executive|super_admin');
 
             // Portal access fees paid by students
             Route::prefix('portal-fees')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
@@ -258,7 +275,7 @@ Route::middleware('throttle:api')->group(function () {
             Route::prefix('stoppages')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
                 Route::get('/', [Admin\StoppageController::class, 'index']);
                 Route::put('tertiary/{application}', [Admin\StoppageController::class, 'setTertiary'])->middleware('role:supervisor|super_admin');
-                Route::put('secondary/{pupil}', [Admin\StoppageController::class, 'setSecondary'])->middleware('role:supervisor|super_admin');
+                Route::put('secondary/{pupil}', [Admin\StoppageController::class, 'setSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
             });
 
             // Finance: payment rounds and bank schedules
@@ -319,6 +336,7 @@ Route::middleware('throttle:api')->group(function () {
                 Route::get('institutions', [Admin\SettingsController::class, 'institutions']);
                 Route::get('institution-categories', [Admin\SettingsController::class, 'institutionCategories']);
                 Route::get('institutions/{institution}/courses', [Admin\SettingsController::class, 'courses']);
+                Route::get('abroad-countries', [Admin\SettingsController::class, 'abroadCountries']);
                 Route::get('programmes', [Admin\SettingsController::class, 'programmes']);
                 Route::middleware('role:super_admin|supervisor')->group(function () {
                     Route::post('signatories', [Admin\SettingsController::class, 'saveSignatory']);
@@ -341,6 +359,12 @@ Route::middleware('throttle:api')->group(function () {
                     Route::put('bank-accounts', [Admin\SettingsController::class, 'saveBankAccounts']);
                     Route::put('guardian-consent', [Admin\SettingsController::class, 'saveGuardianConsent']);
                     Route::put('disbursement', [Admin\SettingsController::class, 'saveDisbursement']);
+                    Route::put('modules', [Admin\SettingsController::class, 'saveModules']);
+                    Route::put('abroad', [Admin\SettingsController::class, 'saveAbroadMode']);
+                    Route::put('academic-standing', [Admin\SettingsController::class, 'saveAcademicStanding']);
+                    Route::put('continuing-scholars', [Admin\SettingsController::class, 'saveContinuingScholars']);
+                    Route::post('abroad-institutions/approve', [Admin\SettingsController::class, 'approveAbroad']);
+                    Route::post('abroad-institutions', [Admin\SettingsController::class, 'addAbroad']);
                     Route::get('integrations', [Admin\SettingsController::class, 'integrations']);
                     Route::put('sms', [Admin\SettingsController::class, 'saveSms']);
                     Route::put('paystack', [Admin\SettingsController::class, 'savePaystack']);

@@ -86,6 +86,7 @@ class Student extends Model
     public function bankAccount(): \Illuminate\Database\Eloquent\Relations\HasOne { return $this->hasOne(StudentBankAccount::class); }
 
     public function payments(): HasMany { return $this->hasMany(Payment::class); }
+    public function academicResults(): HasMany { return $this->hasMany(AcademicResult::class); }
     public function consents(): HasMany { return $this->hasMany(GuardianConsent::class); }
     public function claims(): HasMany { return $this->hasMany(RecordClaim::class); }
 
@@ -103,6 +104,14 @@ class Student extends Model
     {
         // Constraints go inside ofMany() so they apply before "latest" is picked.
         return $this->hasOne(AdmissionRecord::class)->ofMany(['id' => 'max'], fn ($q) => $q->where('is_scholarship_admission', true));
+    }
+
+    /** Whether the student's institution of admission is abroad (looked up, so a partly loaded institution cannot hide it). */
+    public function studiesAbroad(): bool
+    {
+        $id = AdmissionRecord::where('student_id', $this->id)->where('is_scholarship_admission', true)->latest('id')->value('institution_id');
+
+        return $id && Institution::whereKey($id)->whereNotNull('country')->exists();
     }
 
     public function currentFace(string $context = 'application'): HasOne
