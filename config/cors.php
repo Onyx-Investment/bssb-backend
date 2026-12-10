@@ -19,7 +19,7 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => array_filter([env('STUDENT_PORTAL_URL', 'http://localhost:3000'), env('ADMIN_PORTAL_URL', 'http://localhost:3001')]),
+    'allowed_origins' => array_filter([env('STUDENT_PORTAL_URL', 'http://localhost:3000', 'https://admin.bauchissb.com.ng', 'https://bauchissb.com.ng'), env('ADMIN_PORTAL_URL', 'http://localhost:3001')]),
 
     'allowed_origins_patterns' => [],
 

@@ -138,7 +138,7 @@ class PupilController extends Controller
     private function payload(Request $r, SecondaryPupil $pupil): array
     {
         $pupil->load(['school.lga:id,name', 'lga:id,name', 'documents', 'nominator:id,name', 'approver:id,name', 'payments.round:id,name', 'ownAccount', 'screening.fingerprints:id,secondary_screening_id,finger,quality']);
-        $sign = fn (SecondaryPupilDocument $d) => URL::temporarySignedRoute('files.pupil_document', now()->addMinutes(10), ['document' => $d->id]);
+        $sign = fn (SecondaryPupilDocument $d) => \App\Support\FileUrl::temporary('files.pupil_document', now()->addMinutes(10), ['document' => $d->id]);
 
         return [
             // array_merge, not +, so the names replace the id columns of the same name.
@@ -153,7 +153,7 @@ class PupilController extends Controller
             'own_bank' => $pupil->ownAccount?->bankSummary(),
             'checks' => $pupil->checkList(),
             'screening' => $pupil->screening ? $pupil->screening->only(['status', 'photo_band', 'liveness_passed', 'photo_taken_at', 'enrolled_at', 'exceptions', 'dedup_result', 'duplicate_note'])
-                + ['fingers' => $pupil->screening->fingerprints->pluck('finger'), 'photo_url' => $pupil->screening->photo_path ? URL::temporarySignedRoute('files.secondary_screening', now()->addMinutes(10), ['pupil' => $pupil->id]) : null] : null,
+                + ['fingers' => $pupil->screening->fingerprints->pluck('finger'), 'photo_url' => $pupil->screening->photo_path ? \App\Support\FileUrl::temporary('files.secondary_screening', now()->addMinutes(10), ['pupil' => $pupil->id]) : null] : null,
             'pay_to_label' => SecondaryPupil::PAY_TO[$pupil->pay_to] ?? 'Follows the payment round',
             'documents' => $pupil->documents->map(fn ($d) => $d->only(['id', 'kind', 'original_name', 'mime', 'size', 'created_at']) + ['url' => $sign($d), 'label' => SecondaryPupilDocument::KINDS[$d->kind] ?? $d->kind]),
             'blockers' => $this->service->approvalBlockers($pupil),

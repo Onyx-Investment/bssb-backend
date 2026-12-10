@@ -91,7 +91,7 @@ class StudentPresenter
     /** Live photos (with liveness and match scores), the passport photograph and the register photo, as short-lived links. */
     public static function photos(Student $s): array
     {
-        $sign = fn (string $route, array $params) => \Illuminate\Support\Facades\URL::temporarySignedRoute($route, now()->addMinutes(10), $params);
+        $sign = fn (string $route, array $params) => \App\Support\FileUrl::temporary($route, now()->addMinutes(10), $params);
         $photos = [];
         foreach (['application', 'centre'] as $ctx) {
             if ($f = $s->currentFace($ctx)->first()) {

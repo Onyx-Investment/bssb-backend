@@ -68,7 +68,7 @@ class CentreDeskController extends Controller
     public function student(Request $r, Student $student, ?Appointment $appointment = null)
     {
         $appointment ??= $student->appointments()->whereIn('status', ['checked_in', 'booked'])->latest()->first();
-        $sign = fn ($route, $p) => URL::temporarySignedRoute($route, now()->addMinutes(15), $p);
+        $sign = fn ($route, $p) => \App\Support\FileUrl::temporary($route, now()->addMinutes(15), $p);
         $online = $student->currentFace('application')->first();
         $centre = $student->currentFace('centre')->first();
         Audit::access('student', $student->id, 'centre_desk');

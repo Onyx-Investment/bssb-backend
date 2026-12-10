@@ -34,7 +34,7 @@ class Document extends Model
     /** Short-lived signed URL. Callers must log access via AccessLogger before handing it out. */
     public function signedUrl(): string
     {
-        return URL::temporarySignedRoute(
+        return \App\Support\FileUrl::temporary(
             'files.document',
             now()->addMinutes(config('bsguss.documents.signed_url_minutes')),
             ['document' => $this->id]

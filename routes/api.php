@@ -383,7 +383,7 @@ Route::middleware('throttle:api')->group(function () {
 });
 
 // ---------- Signed, short-lived file links (no token needed; the signature is the permission) ----------
-Route::prefix('files')->middleware(['signed', 'throttle:api'])->group(function () {
+Route::prefix('files')->middleware(['signed:relative', 'throttle:api'])->group(function () {
     Route::get('documents/{document}', [FileController::class, 'document'])->name('files.document');
     Route::get('faces/{capture}', [FileController::class, 'face'])->name('files.face');
     Route::get('legacy/{student}', [FileController::class, 'legacyPhoto'])->name('files.legacy');

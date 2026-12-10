@@ -54,10 +54,10 @@ class ScreeningController extends Controller
 
         return [
             'student' => $this->row($pupil) + $pupil->only(['gender', 'date_of_birth', 'guardian_name', 'guardian_phone']),
-            'passport_url' => $passport ? URL::temporarySignedRoute('files.pupil_document', now()->addMinutes(15), ['document' => $passport->id]) : null,
+            'passport_url' => $passport ? \App\Support\FileUrl::temporary('files.pupil_document', now()->addMinutes(15), ['document' => $passport->id]) : null,
             'screening' => $s ? $s->only(['status', 'photo_band', 'liveness_passed', 'photo_match_score', 'photo_taken_at', 'enrolled_at', 'exceptions', 'dedup_result', 'duplicate_note'])
                 + ['fingers' => $s->fingerprints->map->only(['finger', 'quality']),
-                    'photo_url' => $s->photo_path ? URL::temporarySignedRoute('files.secondary_screening', now()->addMinutes(15), ['pupil' => $pupil->id]) : null] : null,
+                    'photo_url' => $s->photo_path ? \App\Support\FileUrl::temporary('files.secondary_screening', now()->addMinutes(15), ['pupil' => $pupil->id]) : null] : null,
             'required_fingers' => config('bsguss.fingerprint.required_fingers'),
             'min_quality' => config('bsguss.fingerprint.min_quality'),
         ];

@@ -32,8 +32,8 @@ class SettingsController extends Controller
         return LgaSignatory::with('lga:id,name')->when($r->lga_id, fn ($q) => $q->where('lga_id', $r->lga_id))
             ->orderBy('lga_id')->orderByDesc('tenure_start')->get()
             ->map(fn ($s) => $s->toArray() + [
-                'signature_url' => $s->specimen_signature_path ? URL::temporarySignedRoute('files.signatory', now()->addMinutes(10), ['signatory' => $s->id, 'kind' => 'signature']) : null,
-                'stamp_url' => $s->stamp_path ? URL::temporarySignedRoute('files.signatory', now()->addMinutes(10), ['signatory' => $s->id, 'kind' => 'stamp']) : null,
+                'signature_url' => $s->specimen_signature_path ? \App\Support\FileUrl::temporary('files.signatory', now()->addMinutes(10), ['signatory' => $s->id, 'kind' => 'signature']) : null,
+                'stamp_url' => $s->stamp_path ? \App\Support\FileUrl::temporary('files.signatory', now()->addMinutes(10), ['signatory' => $s->id, 'kind' => 'stamp']) : null,
             ]);
     }
 

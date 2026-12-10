@@ -24,7 +24,7 @@ class StudentCard
 
     public static function make(Student $s): array
     {
-        $sign = fn (string $route) => URL::temporarySignedRoute($route, now()->addMinutes(15), ['student' => $s->id]);
+        $sign = fn (string $route) => \App\Support\FileUrl::temporary($route, now()->addMinutes(15), ['student' => $s->id]);
         $x = $s->ssceRecords->first();
         $a = $s->appointments->first();
 

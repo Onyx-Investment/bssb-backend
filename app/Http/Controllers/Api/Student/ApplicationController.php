@@ -532,9 +532,9 @@ class ApplicationController extends Controller
             'course' => $admission?->course?->name,
             // The passport photograph first; else the online live photo, else the register photo.
             'photo_url' => match (true) {
-                (bool) $s->passport_photo_path => \Illuminate\Support\Facades\URL::temporarySignedRoute('files.passport', now()->addMinutes(10), ['student' => $s->id]),
-                (bool) $face => \Illuminate\Support\Facades\URL::temporarySignedRoute('files.face', now()->addMinutes(10), ['capture' => $face->id]),
-                (bool) $s->legacy_photo_path => \Illuminate\Support\Facades\URL::temporarySignedRoute('files.legacy', now()->addMinutes(10), ['student' => $s->id]),
+                (bool) $s->passport_photo_path => \App\Support\FileUrl::temporary('files.passport', now()->addMinutes(10), ['student' => $s->id]),
+                (bool) $face => \App\Support\FileUrl::temporary('files.face', now()->addMinutes(10), ['capture' => $face->id]),
+                (bool) $s->legacy_photo_path => \App\Support\FileUrl::temporary('files.legacy', now()->addMinutes(10), ['student' => $s->id]),
                 default => null,
             },
             'appointment' => $appointment ? [

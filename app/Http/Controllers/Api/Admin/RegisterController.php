@@ -78,7 +78,7 @@ class RegisterController extends Controller
             'profile' => StudentPresenter::profile($student),
             'legacy_extra' => $student->legacy_extra,
             'import_batch' => $student->importBatch?->only(['id', 'source_name', 'original_filename', 'committed_at']),
-            'legacy_photo_url' => $student->legacy_photo_path ? URL::temporarySignedRoute('files.legacy', now()->addMinutes(5), ['student' => $student->id]) : null,
+            'legacy_photo_url' => $student->legacy_photo_path ? \App\Support\FileUrl::temporary('files.legacy', now()->addMinutes(5), ['student' => $student->id]) : null,
             'photos' => StudentPresenter::photos($student),
             'claims' => $student->claims()->with('officer:id,name')->get(),
             'application' => $student->applications()->latest()->first()?->only(['id', 'reference', 'status']),

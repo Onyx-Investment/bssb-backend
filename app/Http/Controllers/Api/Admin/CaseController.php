@@ -91,7 +91,7 @@ class CaseController extends Controller
         $application->load(['checks.officer:id,name', 'history.user:id,name', 'programme', 'assignedOfficer:id,name', 'appeals']);
         Audit::access('application', $application->id);
 
-        $sign = fn (string $route, array $params) => URL::temporarySignedRoute($route, now()->addMinutes(10), $params);
+        $sign = fn (string $route, array $params) => \App\Support\FileUrl::temporary($route, now()->addMinutes(10), $params);
         $photos = StudentPresenter::photos($s);
 
         $documents = StudentPresenter::documents($s, true);
