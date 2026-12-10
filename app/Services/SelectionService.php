@@ -21,6 +21,9 @@ class SelectionService
     /** Applications that can be selected: every check verified and accepted, or eligible by the rules. */
     public const POOL = ['eligible', 'approved', 'selected', 'reserve'];
 
+    /** A continuing scholar can be confirmed once verification passed (eligible) or a supervisor accepted the case (approved). */
+    public const CONTINUING_READY = ['eligible', 'approved'];
+
     /** @return array{rules: array, rows: Collection, summary: array, by_lga: array} */
     public function preview(ScholarshipProgramme $programme): array
     {
@@ -190,6 +193,9 @@ class SelectionService
     public function confirm(ScholarshipProgramme $programme, User $by): int
     {
         $preview = $this->preview($programme);
+        if ($preview['rows']->whereIn('outcome', ['selected', 'reserve'])->isEmpty()) {
+            throw ValidationException::withMessages(['selection' => 'There are no candidates to select. Only applications that passed verification are ranked; continuing scholars are confirmed in their own section.']);
+        }
         DB::transaction(function () use ($preview, $by) {
             foreach ($preview['rows'] as $row) {
                 if ($row['outcome'] === 'awarded') {
@@ -217,7 +223,7 @@ class SelectionService
     public function awardContinuing(ScholarshipProgramme $programme, array $ids, User $by): int
     {
         $apps = Application::where('scholarship_programme_id', $programme->id)->where('applicant_type', 'existing')
-            ->where('status', 'eligible')->whereIn('id', $ids)->get()
+            ->whereIn('status', self::CONTINUING_READY)->whereIn('id', $ids)->get()
             ->filter(fn (Application $a) => \App\Support\ContinuingScholars::isContinuing($a));
         if ($apps->isEmpty()) {
             throw ValidationException::withMessages(['applications' => 'None of these students is waiting to be confirmed.']);

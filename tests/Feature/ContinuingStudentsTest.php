@@ -102,11 +102,23 @@ class ContinuingStudentsTest extends TestCase
         $this->postJson("/api/v1/admin/cases/{$app->id}/scholar-claim", ['decision' => 'confirmed'])->assertOk()->assertJson(['continuing' => true, 'reason' => 'Confirmed by an officer']);
         $this->assertSame('eligible', $app->fresh()->status, json_encode($app->fresh()->eligibility_result));
 
+        // A supervisor accepting the case (approved) still leaves it ready to confirm, not stuck "being checked".
+        $svc->accept($app->fresh(), \App\Models\User::where('email', 'supervisor@bsguss.local')->firstOrFail());
+        $this->assertSame('approved', $app->fresh()->status);
+
         // Not ranked with new applicants: confirmed separately.
         $this->app['auth']->forgetGuards();
         $sel = $this->asStaff('executive@bsguss.local')->getJson('/api/v1/admin/selection')->assertOk()->json();
         $this->assertNotContains($app->id, collect($sel['rows'])->pluck('application_id')->all());
         $this->assertSame(1, $sel['continuing']['counts']['waiting']);
+        $this->assertSame(0, $sel['continuing']['counts']['in_review']);
+        // Nobody to rank: confirming the selection says so instead of "0 selected".
+        if (collect($sel['rows'])->whereIn('outcome', ['selected', 'reserve'])->isEmpty()) {
+            $this->app['auth']->forgetGuards();
+            $this->asStaff('supervisor@bsguss.local')->postJson('/api/v1/admin/selection/confirm')->assertUnprocessable()->assertJsonValidationErrors('selection');
+            $this->app['auth']->forgetGuards();
+            $this->asStaff('executive@bsguss.local');
+        }
         $this->postJson('/api/v1/admin/selection/continuing', ['application_ids' => [$app->id]])->assertOk()->assertJson(['awarded' => 1]);
         $this->assertSame('awarded', $app->fresh()->status);
 

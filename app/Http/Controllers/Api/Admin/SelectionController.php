@@ -49,7 +49,7 @@ class SelectionController extends Controller
 
         return [
             'counts' => ['claims' => $apps->filter(fn ($a) => ! \App\Support\ContinuingScholars::isContinuing($a))->count(),
-                'waiting' => $apps->filter(fn ($a) => $a->status === 'eligible' && \App\Support\ContinuingScholars::isContinuing($a))->count(), 'awarded' => $apps->where('status', 'awarded')->count(), 'in_review' => $apps->whereNotIn('status', ['eligible', 'awarded'])->count()],
+                'waiting' => $apps->filter(fn ($a) => in_array($a->status, \App\Services\SelectionService::CONTINUING_READY, true) && \App\Support\ContinuingScholars::isContinuing($a))->count(), 'awarded' => $apps->where('status', 'awarded')->count(), 'in_review' => $apps->whereNotIn('status', [...\App\Services\SelectionService::CONTINUING_READY, 'awarded'])->count()],
             'rows' => $apps->map(fn ($a) => [
                 'application_id' => $a->id, 'reference' => $a->reference, 'status' => $a->status,
                 'continuing' => \App\Support\ContinuingScholars::isContinuing($a),
