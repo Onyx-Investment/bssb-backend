@@ -49,6 +49,7 @@ class SelectionController extends Controller
         $results = \App\Models\AcademicResult::whereIn('student_id', $apps->pluck('student_id'))->where('for_session', $p->session)->get()->keyBy('student_id');
 
         return [
+            'everyone_competes' => \App\Support\ContinuingScholars::everyoneCompetes(),
             'counts' => ['claims' => $apps->filter(fn ($a) => ! \App\Support\ContinuingScholars::isContinuing($a))->count(),
                 'waiting' => $apps->filter(fn ($a) => in_array($a->status, \App\Services\SelectionService::CONTINUING_READY, true) && \App\Support\ContinuingScholars::isContinuing($a))->count(), 'awarded' => $apps->where('status', 'awarded')->count(), 'in_review' => $apps->whereNotIn('status', [...\App\Services\SelectionService::CONTINUING_READY, 'awarded'])->count()],
             'rows' => $apps->map(fn ($a) => [

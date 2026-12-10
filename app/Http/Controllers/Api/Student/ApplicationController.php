@@ -157,7 +157,7 @@ class ApplicationController extends Controller
         }
         // Already in school: "I am already on the scholarship" (an officer confirms it), when the Board allows it.
         if (array_key_exists('declared_scholar', $data) && $data['declared_scholar'] !== null) {
-            $declare = $app->applicant_type === 'existing' && $data['declared_scholar'] && \App\Support\ContinuingScholars::settings()['self_declared'];
+            $declare = $app->applicant_type === 'existing' && $data['declared_scholar'] && \App\Support\ContinuingScholars::claimsOpen();
             $app->update(['scholar_claim' => $declare ? 'declared' : null, 'scholar_claim_by' => null, 'scholar_claim_at' => null]);
         } elseif ($app->applicant_type !== 'existing') {
             $app->update(['scholar_claim' => null]);

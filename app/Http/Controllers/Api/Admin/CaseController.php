@@ -174,7 +174,10 @@ class CaseController extends Controller
      */
     public function scholarClaim(Request $r, Application $application)
     {
-        abort_unless($application->applicant_type === 'existing' && \App\Support\ContinuingScholars::settings()['self_declared'], 422, 'This student is not applying as already in school.');
+        abort_unless($application->applicant_type === 'existing', 422, 'This student is not applying as already in school.');
+        abort_unless(\App\Support\ContinuingScholars::claimsOpen(), 422, \App\Support\ContinuingScholars::everyoneCompetes()
+            ? 'Everyone competes for places this session (Settings), so claims to be on the scholarship are not used.'
+            : 'Students cannot claim to be on the scholarship (Settings).');
         $data = $r->validate(['decision' => 'required|in:confirmed,rejected', 'note' => 'nullable|string|max:500']);
         if (in_array($application->status, ['selected', 'awarded'], true)) {
             throw \Illuminate\Validation\ValidationException::withMessages(['decision' => 'The student has already been selected or awarded.']);

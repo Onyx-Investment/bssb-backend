@@ -10,6 +10,9 @@ use App\Models\Application;
  * their CGPA. The super admin switches on how continuing scholars are recognised:
  *   automatic     — on the imported register of scholars, or awarded in an earlier session;
  *   self_declared — the student says so and an officer confirms it.
+ * Or the Board makes everyone compete (compete = on, e.g. when funds are short): no one is a continuing scholar,
+ * so students already on the scholarship are ranked on their CGPA with first-time applicants already in school,
+ * need the minimum CGPA to be eligible and take places like any new award.
  */
 class ContinuingScholars
 {
@@ -17,14 +20,29 @@ class ContinuingScholars
     {
         $s = (array) Settings::get('continuing_scholars', []);
 
-        return ['automatic' => (bool) ($s['automatic'] ?? true), 'self_declared' => (bool) ($s['self_declared'] ?? true)];
+        return ['automatic' => (bool) ($s['automatic'] ?? true), 'self_declared' => (bool) ($s['self_declared'] ?? true), 'compete' => (bool) ($s['compete'] ?? false)];
     }
 
-    public static function save(bool $automatic, bool $selfDeclared): array
+    public static function save(bool $automatic, bool $selfDeclared, ?bool $compete = null): array
     {
-        Settings::put('continuing_scholars', ['automatic' => $automatic, 'self_declared' => $selfDeclared]);
+        $compete ??= self::settings()['compete'];
+        Settings::put('continuing_scholars', ['automatic' => $automatic, 'self_declared' => $selfDeclared, 'compete' => $compete]);
 
         return self::settings();
+    }
+
+    /** Everyone competes for places this session, including students already on the scholarship. */
+    public static function everyoneCompetes(): bool
+    {
+        return self::settings()['compete'];
+    }
+
+    /** Students may say "I am already on the scholarship" for an officer to confirm. */
+    public static function claimsOpen(): bool
+    {
+        $cfg = self::settings();
+
+        return $cfg['self_declared'] && ! $cfg['compete'];
     }
 
     /** Recognised automatically: on the register of scholars, or awarded in an earlier session. */
@@ -47,10 +65,10 @@ class ContinuingScholars
     /** Why this application is a continuing scholar's, or null when the student competes for a new award. */
     public static function reason(Application $app): ?string
     {
-        if ($app->applicant_type !== 'existing') {
+        $cfg = self::settings();
+        if ($app->applicant_type !== 'existing' || $cfg['compete']) {
             return null;
         }
-        $cfg = self::settings();
         if ($cfg['automatic'] && ($r = self::automaticReason($app))) {
             return $r;
         }
@@ -74,9 +92,9 @@ class ContinuingScholars
         return [
             'continuing' => self::isContinuing($app),
             'reason' => self::reason($app),
-            'automatic_reason' => $cfg['automatic'] ? self::automaticReason($app) : null,
+            'automatic_reason' => $cfg['automatic'] && ! $cfg['compete'] ? self::automaticReason($app) : null,
             'claim' => $app->scholar_claim,
-            'can_declare' => $cfg['self_declared'] && $app->applicant_type === 'existing',
+            'can_declare' => self::claimsOpen() && $app->applicant_type === 'existing',
         ] + $cfg;
     }
 }

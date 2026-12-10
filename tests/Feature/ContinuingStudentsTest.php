@@ -253,4 +253,31 @@ class ContinuingStudentsTest extends TestCase
         $this->assertFalse(\App\Support\ContinuingScholars::isContinuing($app->fresh()));
         $this->postJson("/api/v1/admin/cases/{$app->id}/scholar-claim", ['decision' => 'confirmed'])->assertStatus(422);
     }
+
+    public function test_board_can_make_continuing_scholars_compete_for_places(): void
+    {
+        $app = $this->inSchoolApplicant('08071230031', 3.40);
+        $app->student->update(['source' => \App\Models\Student::SOURCE_LEGACY]); // on the register of scholars
+        $this->assertTrue(\App\Support\ContinuingScholars::isContinuing($app->fresh()));
+        $sel = $this->asStaff('superadmin@bsguss.local')->getJson('/api/v1/admin/selection')->assertOk()->json();
+        $this->assertNotContains($app->id, collect($sel['rows'])->pluck('application_id')->all());
+        $this->assertFalse($sel['continuing']['everyone_competes']);
+
+        // Compete: the scholar is ranked on CGPA with new applicants and cannot be confirmed separately.
+        $this->putJson('/api/v1/admin/settings/continuing-scholars', ['automatic' => true, 'self_declared' => true, 'compete' => true])
+            ->assertOk()->assertJson(['compete' => true, 'automatic' => true, 'self_declared' => true]);
+        $this->assertFalse(\App\Support\ContinuingScholars::isContinuing($app->fresh()));
+        $sel = $this->getJson('/api/v1/admin/selection')->assertOk()->json();
+        $this->assertTrue($sel['continuing']['everyone_competes']);
+        $this->assertContains($app->id, collect($sel['rows'])->pluck('application_id')->all());
+        $this->assertSame(0, $sel['continuing']['counts']['waiting']);
+        $this->postJson('/api/v1/admin/selection/continuing', ['application_ids' => [$app->id]])->assertUnprocessable();
+        $this->postJson("/api/v1/admin/cases/{$app->id}/scholar-claim", ['decision' => 'confirmed'])->assertStatus(422);
+        // The older settings form (no "compete") keeps it as it is.
+        $this->putJson('/api/v1/admin/settings/continuing-scholars', ['automatic' => true, 'self_declared' => true])->assertOk()->assertJson(['compete' => true]);
+
+        // Back off: confirmed separately again.
+        $this->putJson('/api/v1/admin/settings/continuing-scholars', ['automatic' => true, 'self_declared' => true, 'compete' => false])->assertOk();
+        $this->assertTrue(\App\Support\ContinuingScholars::isContinuing($app->fresh()));
+    }
 }

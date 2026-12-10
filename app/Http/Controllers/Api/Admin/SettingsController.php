@@ -205,9 +205,9 @@ class SettingsController extends Controller
 
     public function saveContinuingScholars(Request $r)
     {
-        $data = $r->validate(['automatic' => 'required|boolean', 'self_declared' => 'required|boolean']);
+        $data = $r->validate(['automatic' => 'required|boolean', 'self_declared' => 'required|boolean', 'compete' => 'sometimes|boolean']);
         $old = \App\Support\ContinuingScholars::settings();
-        $new = \App\Support\ContinuingScholars::save($data['automatic'], $data['self_declared']);
+        $new = \App\Support\ContinuingScholars::save($data['automatic'], $data['self_declared'], $data['compete'] ?? null);
         Audit::log('settings.continuing_scholars', null, ['old' => $old, 'new' => $new]);
 
         return $new;
