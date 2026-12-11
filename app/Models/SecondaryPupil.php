@@ -45,7 +45,7 @@ class SecondaryPupil extends Model
         'student' => "The student's own account (parent or guardian if the student has none)",
     ];
 
-    protected $fillable = ['payment_stopped_at', 'payment_stop_reason', 'payment_stopped_by', 'reference', 'scholarship_programme_id', 'secondary_school_id', 'class_level', 'admission_number', 'surname', 'first_name', 'other_names',
+    protected $fillable = ['payment_stopped_at', 'payment_stop_reason', 'payment_stopped_by', 'payment_stop_requested_at', 'payment_stop_request_reason', 'payment_stop_requested_by', 'payment_stop_approved_by', 'reference', 'scholarship_programme_id', 'secondary_school_id', 'class_level', 'admission_number', 'surname', 'first_name', 'other_names',
         'gender', 'date_of_birth', 'lga_id', 'ward_name', 'community', 'address', 'photo_path', 'guardian_name', 'guardian_relationship', 'guardian_phone',
         'guardian_occupation', 'household_size', 'household_income', 'indigence_reasons', 'indigence_note', 'annual_fee', 'bank_code', 'bank_name',
         'account_number', 'account_last4', 'account_number_hash', 'account_name', 'resolved_name', 'name_check', 'account_checked_at',
@@ -67,7 +67,7 @@ class SecondaryPupil extends Model
 
     protected function casts(): array
     {
-        return ['checks' => 'array', 'date_of_birth' => 'date', 'indigence_reasons' => 'array', 'annual_fee' => 'float', 'approved_at' => 'datetime', 'household_size' => 'integer', 'final_session_set_at' => 'datetime', 'payment_stopped_at' => 'datetime'];
+        return ['checks' => 'array', 'date_of_birth' => 'date', 'indigence_reasons' => 'array', 'annual_fee' => 'float', 'approved_at' => 'datetime', 'household_size' => 'integer', 'final_session_set_at' => 'datetime', 'payment_stopped_at' => 'datetime', 'payment_stop_requested_at' => 'datetime'];
     }
 
     public function getFullNameAttribute(): string
@@ -158,5 +158,15 @@ class SecondaryPupil extends Model
     public function paymentStopper(): \Illuminate\Database\Eloquent\Relations\BelongsTo
     {
         return $this->belongsTo(User::class, 'payment_stopped_by');
+    }
+
+    public function paymentStopRequester(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(User::class, 'payment_stop_requested_by');
+    }
+
+    public function paymentStopApprover(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(User::class, 'payment_stop_approved_by');
     }
 }

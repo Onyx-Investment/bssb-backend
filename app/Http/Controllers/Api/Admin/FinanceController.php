@@ -86,8 +86,8 @@ class FinanceController extends Controller
     public function round(Request $r, PaymentRound $round)
     {
         $payments = $round->payments()
-            ->with(['student:id,surname,first_name,other_names,lga_id,payment_stopped_at,payment_stop_reason', 'student.lga:id,name', 'student.bankAccount', 'student.scholarshipAdmission.institution:id,name,acronym,category', 'application:id,reference', 'verifier:id,name', 'schedule:id,reference,status',
-                'pupil:id,reference,surname,first_name,other_names,class_level,lga_id,payment_stopped_at,payment_stop_reason,guardian_name,secondary_school_id,bank_code,bank_name,account_last4,account_name,resolved_name,name_check,account_checked_at', 'pupil.lga:id,name', 'pupil.school:id,name', 'pupil.ownAccount', 'school'])
+            ->with(['student:id,surname,first_name,other_names,lga_id,payment_stopped_at,payment_stop_reason,payment_stop_requested_at,payment_stop_request_reason,payment_stop_requested_by', 'student.lga:id,name', 'student.bankAccount', 'student.scholarshipAdmission.institution:id,name,acronym,category', 'application:id,reference', 'verifier:id,name', 'schedule:id,reference,status',
+                'pupil:id,reference,surname,first_name,other_names,class_level,lga_id,payment_stopped_at,payment_stop_reason,payment_stop_requested_at,payment_stop_request_reason,payment_stop_requested_by,guardian_name,secondary_school_id,bank_code,bank_name,account_last4,account_name,resolved_name,name_check,account_checked_at', 'pupil.lga:id,name', 'pupil.school:id,name', 'pupil.ownAccount', 'school'])
             ->when($r->status, fn ($q) => $q->where('status', $r->status))
             ->when($r->payee, fn ($q) => $q->where('payee', $r->payee))
             ->when($r->schedule_id, fn ($q) => $q->where('payment_schedule_id', $r->schedule_id))

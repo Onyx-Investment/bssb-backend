@@ -277,10 +277,14 @@ Route::middleware('throttle:api')->group(function () {
                 Route::put('tertiary/{application}', [Admin\StoppageController::class, 'setTertiary'])->middleware('role:supervisor|super_admin');
                 Route::put('secondary/{pupil}', [Admin\StoppageController::class, 'setSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
                 Route::get('upcoming', [Admin\StoppageController::class, 'upcoming']);
-                // Stopping payments by hand: finance or a supervisor can stop; only a supervisor resumes.
+                // Stopping payments by hand: finance or a supervisor asks, a different supervisor approves; a supervisor resumes.
                 Route::post('tertiary/{application}/stop', [Admin\StoppageController::class, 'stopTertiary'])->middleware('role:finance_officer|supervisor|super_admin');
+                Route::post('tertiary/{application}/stop/approve', [Admin\StoppageController::class, 'approveStopTertiary'])->middleware('role:supervisor|super_admin');
+                Route::post('tertiary/{application}/stop/reject', [Admin\StoppageController::class, 'rejectStopTertiary'])->middleware('role:supervisor|super_admin');
                 Route::post('tertiary/{application}/resume', [Admin\StoppageController::class, 'resumeTertiary'])->middleware('role:supervisor|super_admin');
                 Route::post('secondary/{pupil}/stop', [Admin\StoppageController::class, 'stopSecondary'])->middleware(['role:finance_officer|supervisor|super_admin', 'module:secondary']);
+                Route::post('secondary/{pupil}/stop/approve', [Admin\StoppageController::class, 'approveStopSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
+                Route::post('secondary/{pupil}/stop/reject', [Admin\StoppageController::class, 'rejectStopSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
                 Route::post('secondary/{pupil}/resume', [Admin\StoppageController::class, 'resumeSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
             });
 

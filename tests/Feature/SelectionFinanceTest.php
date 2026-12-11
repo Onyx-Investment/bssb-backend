@@ -189,9 +189,24 @@ class SelectionFinanceTest extends TestCase
         $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", [])->assertJsonValidationErrors('reason');
         // Round 2 already open with B pending: stopping holds that payment.
         $round2 = $this->postJson('/api/v1/admin/finance/rounds', ['name' => 'Second instalment', 'amount_mode' => 'flat', 'flat_amount' => 120000])->assertCreated()->json();
-        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", ['reason' => 'Withdrew from school (letter seen)'])->assertOk()->assertJson(['held' => 1, 'in_schedule' => 0]);
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", ['reason' => 'Withdrew from school (letter seen)'])->assertOk()->assertJson(['requested' => true]);
         $pb = Payment::where('payment_round_id', $round2['round']['id'])->where('student_id', $b->student_id)->first();
-        $this->assertSame('held', $pb->status);
+        // Only asked: nothing changes until a supervisor approves; finance cannot approve.
+        $this->assertSame('pending', $pb->fresh()->status);
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", ['reason' => 'Asked twice'])->assertUnprocessable();
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop/approve")->assertForbidden();
+        $this->assertSame('requested', collect($this->getJson('/api/v1/admin/stoppages')->json('rows.data'))->firstWhere('id', $b->id)['standing']);
+        // A supervisor cannot approve a stop they asked for themselves; another one (here the super admin) can.
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('supervisor@bsguss.local')->postJson("/api/v1/admin/stoppages/tertiary/{$c->id}/stop", ['reason' => 'Suspended for a session'])->assertOk();
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$c->id}/stop/approve")->assertUnprocessable();
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$c->id}/stop/reject", ['note' => 'Suspension was lifted'])->assertOk();
+        $this->assertNull($c->student->fresh()->payment_stop_requested_at);
+        $this->assertNull($c->student->fresh()->payment_stopped_at);
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop/approve")->assertOk()->assertJson(['held' => 1, 'in_schedule' => 0]);
+        $this->assertSame('held', $pb->fresh()->status);
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('finance@bsguss.local');
         // Finance cannot release or verify it; it never goes into a schedule.
         $this->putJson("/api/v1/admin/finance/payments/{$pb->id}/hold", ['hold' => false])->assertUnprocessable();
         $this->postJson("/api/v1/admin/finance/rounds/{$round2['round']['id']}/verify-all")->assertOk();
@@ -203,7 +218,7 @@ class SelectionFinanceTest extends TestCase
         $row = collect($this->getJson("/api/v1/admin/finance/rounds/{$round2['round']['id']}")->assertOk()->json('payments.data'))->firstWhere('student_id', $b->student_id);
         $this->assertSame('Withdrew from school (letter seen)', $row['payment_stop']['reason']);
         $this->app['auth']->forgetGuards();
-        $this->asStaff('supervisor@bsguss.local')->getJson("/api/v1/admin/cases/{$b->id}")->assertOk()->assertJsonPath('payment_stop.reason', 'Withdrew from school (letter seen)')->assertJsonPath('payment_stop.by', 'Finance Officer Demo');
+        $this->asStaff('supervisor@bsguss.local')->getJson("/api/v1/admin/cases/{$b->id}")->assertOk()->assertJsonPath('payment_stop.reason', 'Withdrew from school (letter seen)')->assertJsonPath('payment_stop.by', 'Finance Officer Demo')->assertJsonPath('payment_stop.approved_by', 'Supervisor Demo')->assertJsonPath('payment_stop.state', 'stopped');
         $st = $this->getJson('/api/v1/admin/stoppages')->assertOk()->json();
         $this->assertSame(1, $st['counts']['halted']);
         $this->assertSame('halted', collect($st['rows']['data'])->firstWhere('id', $b->id)['standing']);

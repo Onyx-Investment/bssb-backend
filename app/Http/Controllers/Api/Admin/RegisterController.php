@@ -78,7 +78,7 @@ class RegisterController extends Controller
         return [
             'profile' => StudentPresenter::profile($student),
             'legacy_extra' => $student->legacy_extra,
-            'payment_stop' => \App\Services\PaymentStopService::of($student->loadMissing('paymentStopper:id,name')),
+            'payment_stop' => \App\Services\PaymentStopService::of($student->loadMissing(\App\Services\PaymentStopService::PEOPLE)),
             'import_batch' => $student->importBatch?->only(['id', 'source_name', 'original_filename', 'committed_at']),
             'legacy_photo_url' => $student->legacy_photo_path ? \App\Support\FileUrl::temporary('files.legacy', now()->addMinutes(5), ['student' => $student->id]) : null,
             'photos' => StudentPresenter::photos($student),

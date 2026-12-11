@@ -17,7 +17,7 @@ class Student extends Model
     public const SOURCE_LEGACY = 'legacy_import';
     public const SOURCE_SELF = 'self_registered';
 
-    protected $fillable = ['payment_stopped_at', 'payment_stop_reason', 'payment_stopped_by', 
+    protected $fillable = ['payment_stopped_at', 'payment_stop_reason', 'payment_stopped_by', 'payment_stop_requested_at', 'payment_stop_request_reason', 'payment_stop_requested_by', 'payment_stop_approved_by', 
         'user_id', 'source', 'import_batch_id', 'record_status', 'surname', 'first_name', 'other_names',
         'date_of_birth', 'gender', 'nin', 'phone', 'email', 'state_of_origin', 'lga_id', 'ward_id', 'ward_name', 'community',
         'residential_address', 'school_name', 'school_graduation_year', 'legacy_photo_path', 'passport_photo_path',
@@ -33,6 +33,7 @@ class Student extends Model
         return [
             'date_of_birth' => 'date:Y-m-d',
             'payment_stopped_at' => 'datetime',
+            'payment_stop_requested_at' => 'datetime',
             'nin' => 'encrypted',
             'legacy_extra' => 'array',
             'locked_fields' => 'array',
@@ -156,5 +157,15 @@ class Student extends Model
     public function paymentStopper(): \Illuminate\Database\Eloquent\Relations\BelongsTo
     {
         return $this->belongsTo(User::class, 'payment_stopped_by');
+    }
+
+    public function paymentStopRequester(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(User::class, 'payment_stop_requested_by');
+    }
+
+    public function paymentStopApprover(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(User::class, 'payment_stop_approved_by');
     }
 }

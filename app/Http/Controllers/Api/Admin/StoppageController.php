@@ -22,6 +22,7 @@ class StoppageController extends Controller
 {
     public const STANDINGS = [
         'halted' => 'Payment stopped by an officer',
+        'requested' => 'Stop waiting for a supervisor\'s approval',
         'final' => 'Final session: payments stop after this session',
         'next' => 'Final session is next session',
         'stopped' => 'Finished: no longer paid',
@@ -65,7 +66,7 @@ class StoppageController extends Controller
     private function tertiaryRows(?string $session): Collection
     {
         return Application::where('status', 'awarded')
-            ->with(['student:id,surname,first_name,other_names,lga_id,payment_stopped_at,payment_stop_reason,payment_stopped_by', 'student.paymentStopper:id,name', 'student.lga:id,name', 'student.scholarshipAdmission.course:id,name,duration_years',
+            ->with(['student:id,surname,first_name,other_names,lga_id,payment_stopped_at,payment_stop_reason,payment_stopped_by,payment_stop_approved_by,payment_stop_requested_at,payment_stop_request_reason,payment_stop_requested_by', 'student.paymentStopper:id,name', 'student.paymentStopApprover:id,name', 'student.paymentStopRequester:id,name', 'student.lga:id,name', 'student.scholarshipAdmission.course:id,name,duration_years',
                 'student.scholarshipAdmission.institution:id,name,acronym,category', 'programme:id,session', 'finalSetter:id,name'])
             ->orderByDesc('id')->get()->unique('student_id')
             ->map(function (Application $a) use ($session) {
@@ -81,13 +82,13 @@ class StoppageController extends Controller
                     'years' => $g['years'],
                     'set_by' => $a->finalSetter?->name, 'set_at' => $a->final_session_set_at,
                     'payment_stop' => PaymentStopService::of($a->student),
-                ] + $g + ['standing' => $a->student?->payment_stopped_at ? 'halted' : GraduationService::standing($g['final_start'], $session)];
+                ] + $g + ['standing' => $a->student?->payment_stopped_at ? 'halted' : ($a->student?->payment_stop_requested_at ? 'requested' : GraduationService::standing($g['final_start'], $session))];
             })->values();
     }
 
     private function secondaryRows(?string $session): Collection
     {
-        return SecondaryPupil::where('status', 'approved')->with(['lga:id,name', 'school:id,name', 'programme:id,session', 'finalSetter:id,name', 'paymentStopper:id,name'])->get()
+        return SecondaryPupil::where('status', 'approved')->with(['lga:id,name', 'school:id,name', 'programme:id,session', 'finalSetter:id,name', ...PaymentStopService::PEOPLE])->get()
             ->map(function (SecondaryPupil $p) use ($session) {
                 $g = GraduationService::forPupil($p);
 
@@ -100,7 +101,7 @@ class StoppageController extends Controller
                     'years' => null,
                     'set_by' => $p->finalSetter?->name, 'set_at' => $p->final_session_set_at,
                     'payment_stop' => PaymentStopService::of($p),
-                ] + $g + ['standing' => $p->payment_stopped_at ? 'halted' : GraduationService::standing($g['final_start'], $session)];
+                ] + $g + ['standing' => $p->payment_stopped_at ? 'halted' : ($p->payment_stop_requested_at ? 'requested' : GraduationService::standing($g['final_start'], $session))];
             })->values();
     }
 
@@ -159,12 +160,26 @@ class StoppageController extends Controller
             ->groupBy('who')->map(fn ($g) => (float) $g->first()->amount)->all();
     }
 
-    /** Stops a student's payments (tertiary: by their award). */
+    /** Asks for a student's payments to be stopped (tertiary: by their award). A different supervisor approves. */
     public function stopTertiary(Request $r, Application $application, PaymentStopService $stops)
     {
-        $data = $r->validate(['reason' => 'required|string|min:5|max:500'], ['reason.required' => 'Say why the payments are stopped.']);
+        $data = $r->validate(['reason' => 'required|string|min:5|max:500'], ['reason.required' => 'Say why the payments should be stopped.']);
+        $stops->request($application->student, $data['reason'], $r->user());
 
-        return $stops->stop($application->student, $data['reason'], $r->user());
+        return ['requested' => true];
+    }
+
+    public function approveStopTertiary(Request $r, Application $application, PaymentStopService $stops)
+    {
+        return $stops->approve($application->student, $r->user());
+    }
+
+    public function rejectStopTertiary(Request $r, Application $application, PaymentStopService $stops)
+    {
+        $data = $r->validate(['note' => 'required|string|min:5|max:500'], ['note.required' => 'Say why the stop is turned down.']);
+        $stops->reject($application->student, $data['note'], $r->user());
+
+        return ['rejected' => true];
     }
 
     public function resumeTertiary(Request $r, Application $application, PaymentStopService $stops)
@@ -176,9 +191,23 @@ class StoppageController extends Controller
 
     public function stopSecondary(Request $r, SecondaryPupil $pupil, PaymentStopService $stops)
     {
-        $data = $r->validate(['reason' => 'required|string|min:5|max:500'], ['reason.required' => 'Say why the payments are stopped.']);
+        $data = $r->validate(['reason' => 'required|string|min:5|max:500'], ['reason.required' => 'Say why the payments should be stopped.']);
+        $stops->request($pupil, $data['reason'], $r->user());
 
-        return $stops->stop($pupil, $data['reason'], $r->user());
+        return ['requested' => true];
+    }
+
+    public function approveStopSecondary(Request $r, SecondaryPupil $pupil, PaymentStopService $stops)
+    {
+        return $stops->approve($pupil, $r->user());
+    }
+
+    public function rejectStopSecondary(Request $r, SecondaryPupil $pupil, PaymentStopService $stops)
+    {
+        $data = $r->validate(['note' => 'required|string|min:5|max:500'], ['note.required' => 'Say why the stop is turned down.']);
+        $stops->reject($pupil, $data['note'], $r->user());
+
+        return ['rejected' => true];
     }
 
     public function resumeSecondary(Request $r, SecondaryPupil $pupil, PaymentStopService $stops)
