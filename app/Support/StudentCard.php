@@ -37,6 +37,7 @@ class StudentCard
             'date_of_birth' => $s->date_of_birth?->toDateString(),
             'phone' => $s->phone,
             'record_status' => $s->record_status,
+            'payment_stop' => \App\Services\PaymentStopService::of($s),
             'jamb_reg_no' => $s->jambRecords->first()?->reg_no,
             'exam' => $x ? trim("{$x->exam_body} {$x->exam_number} ({$x->exam_year})") : null,
             'photo_url' => match (true) {

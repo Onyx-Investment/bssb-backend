@@ -53,7 +53,7 @@ class CaseController extends Controller
     {
         $user = $r->user();
         $q = Application::query()
-            ->with(['student:id,surname,first_name,other_names,lga_id,gender,source', 'student.lga:id,name', 'assignedOfficer:id,name', 'checks:id,application_id,type,status'])
+            ->with(['student:id,surname,first_name,other_names,lga_id,gender,source,payment_stopped_at,payment_stop_reason', 'student.lga:id,name', 'assignedOfficer:id,name', 'checks:id,application_id,type,status'])
             ->whereHas('student', fn ($s) => $s->inLgas($user->scopedLgaIds()))
             ->where('status', '!=', 'draft')
             ->when($r->status, fn ($q) => $q->where('status', $r->status))
@@ -72,6 +72,7 @@ class CaseController extends Controller
             'reference' => $a->reference,
             'status' => $a->status,
             'full_name' => $a->student->full_name,
+            'payment_stop' => \App\Services\PaymentStopService::of($a->student),
             'lga' => $a->student->lga?->name,
             'gender' => $a->student->gender,
             'source' => $a->student->source,
@@ -143,6 +144,7 @@ class CaseController extends Controller
                     'kind' => \App\Support\AcademicStanding::KINDS[\App\Support\AcademicStanding::kindOf($s->scholarshipAdmission?->institution)],
                 ] : null,
             'legacy_extra' => $s->legacy_extra,
+            'payment_stop' => \App\Services\PaymentStopService::of($s->loadMissing('paymentStopper:id,name')),
             'documents' => $documents,
             'photos' => $photos,
             'enrolment' => $enrolment,

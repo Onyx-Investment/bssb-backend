@@ -70,6 +70,7 @@ class DisbursementController extends Controller
                 'phone' => $student->phone,
                 'institution' => $adm?->institution?->name,
                 'course' => $adm?->course?->name ?? $adm?->department,
+                'payment_stop' => \App\Services\PaymentStopService::of($student->loadMissing('paymentStopper:id,name')),
             ],
             'photos' => StudentPresenter::photos($student),
             'fingerprints' => [

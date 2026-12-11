@@ -45,6 +45,7 @@ class ApplicantController extends Controller
         $page->getCollection()->transform(fn (Student $s) => [
             'id' => $s->id,
             'full_name' => $s->full_name,
+            'payment_stop' => \App\Services\PaymentStopService::of($s),
             'gender' => $s->gender,
             'date_of_birth' => $s->date_of_birth?->toDateString(),
             'lga' => $s->lga?->name,

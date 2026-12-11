@@ -276,11 +276,18 @@ Route::middleware('throttle:api')->group(function () {
                 Route::get('/', [Admin\StoppageController::class, 'index']);
                 Route::put('tertiary/{application}', [Admin\StoppageController::class, 'setTertiary'])->middleware('role:supervisor|super_admin');
                 Route::put('secondary/{pupil}', [Admin\StoppageController::class, 'setSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
+                Route::get('upcoming', [Admin\StoppageController::class, 'upcoming']);
+                // Stopping payments by hand: finance or a supervisor can stop; only a supervisor resumes.
+                Route::post('tertiary/{application}/stop', [Admin\StoppageController::class, 'stopTertiary'])->middleware('role:finance_officer|supervisor|super_admin');
+                Route::post('tertiary/{application}/resume', [Admin\StoppageController::class, 'resumeTertiary'])->middleware('role:supervisor|super_admin');
+                Route::post('secondary/{pupil}/stop', [Admin\StoppageController::class, 'stopSecondary'])->middleware(['role:finance_officer|supervisor|super_admin', 'module:secondary']);
+                Route::post('secondary/{pupil}/resume', [Admin\StoppageController::class, 'resumeSecondary'])->middleware(['role:supervisor|super_admin', 'module:secondary']);
             });
 
             // Finance: payment rounds and bank schedules
             Route::prefix('finance')->middleware('role:finance_officer|supervisor|super_admin|executive')->group(function () {
                 Route::get('rounds', [Admin\FinanceController::class, 'rounds']);
+                Route::get('report', [Admin\PaymentReportController::class, 'index']);
                 Route::get('rounds/{round}', [Admin\FinanceController::class, 'round']);
                 Route::get('banks', [Admin\FinanceController::class, 'banks']);
                 Route::get('pay-to-options', [Admin\FinanceController::class, 'payToOptions']);

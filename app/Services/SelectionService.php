@@ -32,7 +32,7 @@ class SelectionService
         // already in school who apply for the first time compete: the latter on their CGPA.
         $apps = Application::where('scholarship_programme_id', $programme->id)
             ->whereIn('status', [...self::POOL, 'awarded'])
-            ->with(['student:id,surname,first_name,other_names,gender,lga_id,source', 'student.lga:id,name', 'student.jambRecords:id,student_id,score',
+            ->with(['student:id,surname,first_name,other_names,gender,lga_id,source,payment_stopped_at,payment_stop_reason', 'student.lga:id,name', 'student.jambRecords:id,student_id,score',
                 'student.ssceRecords:id,student_id,subjects', 'student.scholarshipAdmission.institution:id,name,acronym,category,state,country', 'student.scholarshipAdmission.course:id,name', 'programme:id,session'])
             ->get()
             ->reject(fn (Application $a) => \App\Support\ContinuingScholars::isContinuing($a))
@@ -90,6 +90,7 @@ class SelectionService
                 'status' => $a->status,
                 'student_id' => $a->student->id,
                 'full_name' => $a->student->full_name,
+                'payment_stop' => PaymentStopService::of($a->student),
                 'gender' => $a->student->gender,
                 'lga_id' => $a->student->lga_id,
                 'lga' => $a->student->lga?->name,

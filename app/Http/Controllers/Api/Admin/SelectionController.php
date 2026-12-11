@@ -43,7 +43,7 @@ class SelectionController extends Controller
         // Continuing scholars, and students already in school who say they are and are waiting for an officer.
         $apps = \App\Models\Application::where('scholarship_programme_id', $p->id)->where('applicant_type', 'existing')
             ->whereNotIn('status', ['draft', 'withdrawn'])
-            ->with(['student:id,surname,first_name,other_names,lga_id,source', 'student.lga:id,name', 'student.scholarshipAdmission.institution:id,name,acronym,country', 'programme:id,session'])
+            ->with(['student:id,surname,first_name,other_names,lga_id,source,payment_stopped_at,payment_stop_reason', 'student.lga:id,name', 'student.scholarshipAdmission.institution:id,name,acronym,country', 'programme:id,session'])
             ->orderBy('id')->get()
             ->filter(fn ($a) => \App\Support\ContinuingScholars::isContinuing($a) || $a->scholar_claim === 'declared')->values();
         $results = \App\Models\AcademicResult::whereIn('student_id', $apps->pluck('student_id'))->where('for_session', $p->session)->get()->keyBy('student_id');
@@ -58,6 +58,7 @@ class SelectionController extends Controller
                 'continuing_reason' => \App\Support\ContinuingScholars::reason($a),
                 'claim' => $a->scholar_claim,
                 'name' => $a->student->full_name, 'lga' => $a->student->lga?->name,
+                'payment_stop' => \App\Services\PaymentStopService::of($a->student),
                 'institution' => $a->student->scholarshipAdmission?->institution?->name,
                 'abroad' => (bool) $a->student->scholarshipAdmission?->institution?->country,
                 'school_id_number' => $a->student->scholarshipAdmission?->school_id_number,

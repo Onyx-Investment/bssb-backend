@@ -49,6 +49,7 @@ class RegisterController extends Controller
             'phone' => $s->phone,
             'jamb_reg_no' => $s->jambRecords->first()?->reg_no,
             'record_status' => $s->record_status,
+            'payment_stop' => \App\Services\PaymentStopService::of($s),
             'has_photo' => (bool) $s->legacy_photo_path,
             'claimed_at' => $s->claimed_at,
         ]);
@@ -77,6 +78,7 @@ class RegisterController extends Controller
         return [
             'profile' => StudentPresenter::profile($student),
             'legacy_extra' => $student->legacy_extra,
+            'payment_stop' => \App\Services\PaymentStopService::of($student->loadMissing('paymentStopper:id,name')),
             'import_batch' => $student->importBatch?->only(['id', 'source_name', 'original_filename', 'committed_at']),
             'legacy_photo_url' => $student->legacy_photo_path ? \App\Support\FileUrl::temporary('files.legacy', now()->addMinutes(5), ['student' => $student->id]) : null,
             'photos' => StudentPresenter::photos($student),

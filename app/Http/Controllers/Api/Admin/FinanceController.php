@@ -66,7 +66,7 @@ class FinanceController extends Controller
         Audit::log('finance.round_created', $round, $data);
         $added = $this->finance->addAwardedStudents($round);
 
-        return response()->json(['round' => $round, 'added' => $added, 'past_final_session' => $this->finance->lastStopped] + $this->finance->lastHeldForResult, 201);
+        return response()->json(['round' => $round, 'added' => $added, 'past_final_session' => $this->finance->lastStopped, 'stopped_by_officer' => $this->finance->lastStoppedByOfficer] + $this->finance->lastHeldForResult, 201);
     }
 
     public function updateRound(Request $r, PaymentRound $round)
@@ -86,8 +86,8 @@ class FinanceController extends Controller
     public function round(Request $r, PaymentRound $round)
     {
         $payments = $round->payments()
-            ->with(['student:id,surname,first_name,other_names,lga_id', 'student.lga:id,name', 'student.bankAccount', 'student.scholarshipAdmission.institution:id,name,acronym,category', 'application:id,reference', 'verifier:id,name', 'schedule:id,reference,status',
-                'pupil:id,reference,surname,first_name,other_names,class_level,lga_id,guardian_name,secondary_school_id,bank_code,bank_name,account_last4,account_name,resolved_name,name_check,account_checked_at', 'pupil.lga:id,name', 'pupil.school:id,name', 'pupil.ownAccount', 'school'])
+            ->with(['student:id,surname,first_name,other_names,lga_id,payment_stopped_at,payment_stop_reason', 'student.lga:id,name', 'student.bankAccount', 'student.scholarshipAdmission.institution:id,name,acronym,category', 'application:id,reference', 'verifier:id,name', 'schedule:id,reference,status',
+                'pupil:id,reference,surname,first_name,other_names,class_level,lga_id,payment_stopped_at,payment_stop_reason,guardian_name,secondary_school_id,bank_code,bank_name,account_last4,account_name,resolved_name,name_check,account_checked_at', 'pupil.lga:id,name', 'pupil.school:id,name', 'pupil.ownAccount', 'school'])
             ->when($r->status, fn ($q) => $q->where('status', $r->status))
             ->when($r->payee, fn ($q) => $q->where('payee', $r->payee))
             ->when($r->schedule_id, fn ($q) => $q->where('payment_schedule_id', $r->schedule_id))
@@ -102,6 +102,7 @@ class FinanceController extends Controller
             'pupil_id' => $p->secondary_pupil_id,
             'full_name' => $p->student?->full_name ?? $p->pupil?->full_name,
             'payee_name' => $p->payeeName(),
+            'payment_stop' => \App\Services\PaymentStopService::of($p->pupil ?? $p->student),
             'lga' => $p->student?->lga?->name ?? $p->pupil?->lga?->name,
             'reference' => $p->application?->reference ?? $p->pupil?->reference,
             'institution' => $p->pupil ? $p->pupil->school?->name : ($p->student->scholarshipAdmission?->institution?->acronym ?? $p->student->scholarshipAdmission?->institution?->name),
@@ -134,7 +135,7 @@ class FinanceController extends Controller
     {
         $added = $this->finance->addAwardedStudents($round);
 
-        return ['added' => $added, 'past_final_session' => $this->finance->lastStopped] + $this->finance->lastHeldForResult;
+        return ['added' => $added, 'past_final_session' => $this->finance->lastStopped, 'stopped_by_officer' => $this->finance->lastStoppedByOfficer] + $this->finance->lastHeldForResult;
     }
 
     public function setAmount(Request $r, Payment $payment)
@@ -155,6 +156,9 @@ class FinanceController extends Controller
         $data = $r->validate(['hold' => 'required|boolean', 'note' => 'required_if:hold,true|nullable|string|max:500']);
         if (! in_array($payment->status, ['pending', 'verified', 'held'], true)) {
             throw ValidationException::withMessages(['payment' => 'Only a payment not yet scheduled can be held.']);
+        }
+        if (! $data['hold']) {
+            \App\Services\PaymentStopService::guard($payment);
         }
         $payment->update($data['hold'] ? ['status' => 'held', 'note' => $data['note']] : ['status' => $payment->verified_at ? 'verified' : 'pending', 'note' => null]);
         Audit::log($data['hold'] ? 'finance.payment_held' : 'finance.payment_released', $payment, ['note' => $data['note'] ?? null]);

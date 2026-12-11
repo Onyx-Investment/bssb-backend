@@ -23,6 +23,9 @@ class FinanceService
     /** Students left out of the last add because their final session is over. */
     public int $lastStopped = 0;
 
+    /** Students left out of the last round because an officer stopped their payments. */
+    public int $lastStoppedByOfficer = 0;
+
     /** Continuing scholars left out of the last "add students" because their result is missing, unchecked or below the minimum. */
     public array $lastHeldForResult = ['awaiting_result' => 0, 'below_minimum' => 0];
 
@@ -39,6 +42,7 @@ class FinanceService
     {
         $round->loadMissing('programme');
         $this->lastStopped = 0;
+        $this->lastStoppedByOfficer = 0;
         if ($round->programme->level === 'secondary') {
             return $this->addApprovedPupils($round);
         }
@@ -48,6 +52,8 @@ class FinanceService
             ->with(['student.scholarshipAdmission.institution:id,category', 'student.scholarshipAdmission.course:id,name,duration_years', 'programme:id,session'])
             ->orderByDesc('id')->get()
             ->unique('student_id'); // the latest award of each student
+        $this->lastStoppedByOfficer = $apps->filter(fn (Application $a) => $a->student?->payment_stopped_at)->count();
+        $apps = $apps->reject(fn (Application $a) => $a->student?->payment_stopped_at);
         [$apps, $stopped] = $apps->partition(fn (Application $a) => GraduationService::payableIn(GraduationService::forApplication($a)['final_start'], $round->programme->session));
         $this->lastStopped = $stopped->count();
         [$apps, $this->lastHeldForResult] = $this->withAcceptableResults($apps, $round->programme->session);
@@ -62,7 +68,7 @@ class FinanceService
                 ]);
             }
         });
-        Audit::log('finance.students_added', $round, ['count' => $apps->count(), 'past_final_session' => $this->lastStopped] + $this->lastHeldForResult);
+        Audit::log('finance.students_added', $round, ['count' => $apps->count(), 'past_final_session' => $this->lastStopped, 'stopped_by_officer' => $this->lastStoppedByOfficer] + $this->lastHeldForResult);
 
         return $apps->count();
     }
@@ -130,6 +136,8 @@ class FinanceService
         $existing = $round->payments()->whereNotNull('secondary_pupil_id')->pluck('secondary_pupil_id')->unique()->all();
         $pupils = SecondaryPupil::whereIn('scholarship_programme_id', $this->programmeIdsUpTo($round))->where('status', 'approved')
             ->whereNotIn('id', $existing)->with(['ownAccount', 'programme:id,session'])->get();
+        $this->lastStoppedByOfficer = $pupils->whereNotNull('payment_stopped_at')->count();
+        $pupils = $pupils->whereNull('payment_stopped_at');
         [$pupils, $stopped] = $pupils->partition(fn (SecondaryPupil $p) => GraduationService::payableIn(GraduationService::forPupil($p)['final_start'], $round->programme->session));
         $this->lastStopped = $stopped->count();
         DB::transaction(function () use ($pupils, $round) {
@@ -145,7 +153,7 @@ class FinanceService
                 }
             }
         });
-        Audit::log('finance.secondary_students_added', $round, ['count' => $pupils->count(), 'past_final_session' => $this->lastStopped]);
+        Audit::log('finance.secondary_students_added', $round, ['count' => $pupils->count(), 'past_final_session' => $this->lastStopped, 'stopped_by_officer' => $this->lastStoppedByOfficer]);
 
         return $pupils->count();
     }
@@ -199,6 +207,7 @@ class FinanceService
         if (! in_array($payment->status, ['pending', 'failed'], true)) {
             throw ValidationException::withMessages(['payment' => 'This payment is already '.$payment->status.'.']);
         }
+        PaymentStopService::guard($payment);
         $this->refreshSecondaryPayee($payment);
         $payment->refresh();
         if (! $payment->account()) {
@@ -221,7 +230,10 @@ class FinanceService
     /** Collects every verified payment in the round into one schedule for approval. */
     public function prepareSchedule(PaymentRound $round, User $by): PaymentSchedule
     {
-        $payments = $round->payments()->where('status', 'verified')->get();
+        // Belt and braces: a stopped student never goes into a bank schedule.
+        $payments = $round->payments()->where('status', 'verified')
+            ->whereDoesntHave('student', fn ($q) => $q->whereNotNull('payment_stopped_at'))
+            ->whereDoesntHave('pupil', fn ($q) => $q->whereNotNull('payment_stopped_at'))->get();
         if ($payments->isEmpty()) {
             throw ValidationException::withMessages(['schedule' => 'No verified payments to schedule.']);
         }

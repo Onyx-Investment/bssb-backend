@@ -151,4 +151,99 @@ class SelectionFinanceTest extends TestCase
         $this->assertSame('paid', $p1->fresh()->status);
         $this->assertSame('pending', $p2->fresh()->status);
     }
+
+    /** Pays one round to completion for the given awarded applications (desk switched off). */
+    private function payRound(string $name, array $apps, int $amount, array $failIds = []): array
+    {
+        $this->app['auth']->forgetGuards();
+        $round = $this->asStaff('finance@bsguss.local')->postJson('/api/v1/admin/finance/rounds', ['name' => $name, 'amount_mode' => 'flat', 'flat_amount' => $amount])->assertCreated()->json();
+        $this->postJson("/api/v1/admin/finance/rounds/{$round['round']['id']}/verify-all")->assertOk();
+        $schedule = $this->postJson("/api/v1/admin/finance/rounds/{$round['round']['id']}/schedule")->assertCreated()->json();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('supervisor@bsguss.local')->postJson("/api/v1/admin/finance/schedules/{$schedule['id']}/approve")->assertOk();
+        $this->app['auth']->forgetGuards();
+        $fail = Payment::where('payment_schedule_id', $schedule['id'])->whereIn('student_id', $failIds)->pluck('id')->all();
+        $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/finance/schedules/{$schedule['id']}/paid", ['bank_reference' => 'REF-'.$name, 'failed_ids' => $fail])->assertOk();
+
+        return $round;
+    }
+
+    public function test_stop_payment_resume_upcoming_stoppages_and_report(): void
+    {
+        \App\Support\DisbursementSettings::save(false); // no desk visits, so rounds can be verified in one go
+        $lga = Lga::value('id');
+        $apps = [$this->candidate(31, 300, $lga), $this->candidate(32, 280, $lga), $this->candidate(33, 260, $lga)];
+        foreach ($apps as $i => $app) {
+            $app->transition('awarded');
+            $app->student->bankAccount()->create(['bank_code' => '058', 'bank_name' => 'GTBank', 'account_number' => '01234567'.(70 + $i), 'account_last4' => '67'.(70 + $i), 'account_number_hash' => hash('sha256', '01234567'.(70 + $i)), 'account_name' => $app->student->full_name]);
+        }
+        [$a, $b, $c] = $apps;
+
+        // Round 1: all three, one fails at the bank.
+        $this->payRound('First instalment', $apps, 100000, [$c->student_id]);
+
+        // Stopping: verifier cannot; finance can; a reason is required.
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('verifier@bsguss.local')->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", ['reason' => 'Withdrew from school'])->assertForbidden();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('finance@bsguss.local')->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", [])->assertJsonValidationErrors('reason');
+        // Round 2 already open with B pending: stopping holds that payment.
+        $round2 = $this->postJson('/api/v1/admin/finance/rounds', ['name' => 'Second instalment', 'amount_mode' => 'flat', 'flat_amount' => 120000])->assertCreated()->json();
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/stop", ['reason' => 'Withdrew from school (letter seen)'])->assertOk()->assertJson(['held' => 1, 'in_schedule' => 0]);
+        $pb = Payment::where('payment_round_id', $round2['round']['id'])->where('student_id', $b->student_id)->first();
+        $this->assertSame('held', $pb->status);
+        // Finance cannot release or verify it; it never goes into a schedule.
+        $this->putJson("/api/v1/admin/finance/payments/{$pb->id}/hold", ['hold' => false])->assertUnprocessable();
+        $this->postJson("/api/v1/admin/finance/rounds/{$round2['round']['id']}/verify-all")->assertOk();
+        $schedule = $this->postJson("/api/v1/admin/finance/rounds/{$round2['round']['id']}/schedule")->assertCreated()->json();
+        $this->assertSame(2, $schedule['count']);
+        $this->assertNull($pb->fresh()->payment_schedule_id);
+
+        // The stop shows where the student appears.
+        $row = collect($this->getJson("/api/v1/admin/finance/rounds/{$round2['round']['id']}")->assertOk()->json('payments.data'))->firstWhere('student_id', $b->student_id);
+        $this->assertSame('Withdrew from school (letter seen)', $row['payment_stop']['reason']);
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('supervisor@bsguss.local')->getJson("/api/v1/admin/cases/{$b->id}")->assertOk()->assertJsonPath('payment_stop.reason', 'Withdrew from school (letter seen)')->assertJsonPath('payment_stop.by', 'Finance Officer Demo');
+        $st = $this->getJson('/api/v1/admin/stoppages')->assertOk()->json();
+        $this->assertSame(1, $st['counts']['halted']);
+        $this->assertSame('halted', collect($st['rows']['data'])->firstWhere('id', $b->id)['standing']);
+
+        // A new round leaves the stopped student out.
+        $this->app['auth']->forgetGuards();
+        $r3 = $this->asStaff('finance@bsguss.local')->postJson('/api/v1/admin/finance/rounds', ['name' => 'Third instalment', 'amount_mode' => 'flat', 'flat_amount' => 120000])->assertCreated()->json();
+        $this->assertSame(2, $r3['added']);
+        $this->assertSame(1, $r3['stopped_by_officer']);
+
+        // Only a supervisor resumes; the held payment goes back to pending.
+        $this->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/resume", ['note' => 'Readmitted'])->assertForbidden();
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('supervisor@bsguss.local')->postJson("/api/v1/admin/stoppages/tertiary/{$b->id}/resume", ['note' => 'Readmitted; letter from the registrar'])->assertOk()->assertJson(['released' => 1]);
+        $this->assertSame('pending', $pb->fresh()->status);
+        $this->assertNull($b->student->fresh()->payment_stopped_at);
+
+        // Upcoming stoppages: A's final session is this session.
+        $session = \App\Services\GraduationService::currentSession('tertiary');
+        $a->update(['final_session' => $session, 'final_session_note' => 'Final year', 'final_session_set_by' => \App\Models\User::where('email', 'supervisor@bsguss.local')->value('id'), 'final_session_set_at' => now()]);
+        $up = $this->getJson('/api/v1/admin/stoppages/upcoming')->assertOk()->json();
+        $this->assertSame(1, $up['final']['count']);
+        $this->assertEquals(100000, $up['final']['amount']); // what A was last paid
+        $this->assertSame($a->id, $up['rows'][0]['id']);
+        $this->assertStringContainsString('upcoming-stoppages', $this->get('/api/v1/admin/stoppages/upcoming?format=csv')->assertOk()->headers->get('content-disposition'));
+
+        // Report: round 1 paid 2 of 3 (one failed); round 2 paid nothing yet.
+        $this->app['auth']->forgetGuards();
+        $rep = $this->asStaff('finance@bsguss.local')->getJson('/api/v1/admin/finance/report')->assertOk()->json();
+        $this->assertSame(3, $rep['totals']['rounds']);
+        $this->assertSame(2, $rep['totals']['paid']['count']);
+        $this->assertEquals(200000, $rep['totals']['paid']['amount']);
+        $this->assertSame(1, $rep['totals']['failed']['count']);
+        $this->assertEquals(66.7, $rep['totals']['success_rate']);
+        $this->assertSame('First instalment', $rep['rounds'][0]['name']);
+        $this->assertSame('Third instalment', $rep['comparison']['latest']['name']);
+        $this->assertSame('Second instalment', $rep['comparison']['previous']['name']);
+        $this->assertSame(1, count($rep['recent_failures']));
+        $this->assertSame('university', $rep['by_kind'][0]['name']);
+        $this->app['auth']->forgetGuards();
+        $this->asStaff('verifier@bsguss.local')->getJson('/api/v1/admin/finance/report')->assertForbidden();
+    }
 }
